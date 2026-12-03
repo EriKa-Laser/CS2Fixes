@@ -18,7 +18,7 @@ for sdk_target in MMSPlugin.sdk_targets:
   if binary.compiler.target.platform == 'linux':
     binary.sources += ['src/utils/plat_unix.cpp']
   elif binary.compiler.target.platform == 'windows':
-    binary.compiler.postlink += ['psapi.lib']
+    binary.compiler.postlink += ['psapi.lib', os.path.join(builder.sourcePath, 'sdk', 'lib', 'public', 'win64', 'steam_api64.lib')]
     binary.sources += ['src/utils/plat_win.cpp']
 
   binary.sources += [

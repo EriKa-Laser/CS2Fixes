@@ -1058,6 +1058,7 @@ KHook::Return<bool> Hook_OnTakeDamage_Alive(CCSPlayerPawn* pPawn, CTakeDamageRes
 }
 
 float g_fTeleportXAngle;
+float g_fTeleportZAngle;
 
 KHook::Return<void> Hook_CCSPlayerPawn_Teleport(CCSPlayerPawn* pPawn, const Vector* pPosition, const QAngle* pAngles, const Vector* pVelocity)
 {
@@ -1065,6 +1066,7 @@ KHook::Return<void> Hook_CCSPlayerPawn_Teleport(CCSPlayerPawn* pPawn, const Vect
 		return {KHook::Action::Ignore};
 
 	g_fTeleportXAngle = pAngles->x;
+	g_fTeleportZAngle = pAngles->z;
 
 	QAngle* pCastAngles = const_cast<QAngle*>(pAngles);
 
@@ -1080,9 +1082,12 @@ KHook::Return<void> Hook_CCSPlayerPawn_Teleport_Post(CCSPlayerPawn* pPawn, const
 	if (!pAngles)
 		return {KHook::Action::Ignore};
 
-	// Revert the x edit, z should always be 0
+	// Revert the x edit and hand the roll back to the view angles. The teleport
+	// itself runs with roll zeroed, which is what keeps the animated model from
+	// breaking; the camera tilt is restored here instead.
 	QAngle* pCastAngles = const_cast<QAngle*>(pAngles);
 	pCastAngles->x = g_fTeleportXAngle;
+	pCastAngles->z = g_fTeleportZAngle;
 
 	pPawn->SnapViewAngles(pCastAngles);
 	return {KHook::Action::Ignore};

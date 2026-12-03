@@ -807,6 +807,27 @@ void EntityHandler_OnGameFramePost(bool simulate, int tick)
 {
 	if (!simulate)
 		return;
+
+	// Animgraph 2 tilts the player model with the pawn's own roll. Keep the body
+	// upright and leave the roll to the eye angles, so a map's tilted view only
+	// tilts the camera.
+	for (int i = 0; i < 64; i++)
+	{
+		CCSPlayerController* pController = CCSPlayerController::FromSlot(CPlayerSlot(i));
+		if (!pController)
+			continue;
+
+		CCSPlayerPawn* pPawn = pController->GetPlayerPawn();
+		if (!pPawn)
+			continue;
+
+		QAngle angAbsRotation = pPawn->GetAbsRotation();
+		if (angAbsRotation.z != 0.0f)
+		{
+			angAbsRotation.z = 0.0f;
+			pPawn->SetAbsRotation(angAbsRotation);
+		}
+	}
 }
 
 void EntityHandler_OnRoundRestart()

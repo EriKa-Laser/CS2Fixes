@@ -1208,3 +1208,34 @@ CON_COMMAND_CHAT(uitest, "<xml path> (<text>) - Spawn UI panel")
 	});
 }
 #endif // _DEBUG
+
+// Sets the trigger_push behaviour at runtime. Defined in detours.cpp and read live
+// by Detour_TriggerPush_Touch, so the change takes effect immediately.
+//   1 = CS:GO push behaviour, 0 = CS2 native
+extern CConVar<bool> g_cvarUseOldPush;
+
+CON_COMMAND_CHAT_FLAGS(push, "<1|0> - trigger_push: 1 = CS:GO behaviour, 0 = CS2 native", ADMFLAG_CHANGEMAP)
+{
+	if (!player)
+		return;
+
+	const int argc = args.ArgC();
+	if (argc < 2)
+	{
+		ClientPrint(player, HUD_PRINTTALK, CHAT_PREFIX "usage: !push <1|0>   (1 = CS:GO push, 0 = CS2 native). currently \x06%s\x01.",
+		            g_cvarUseOldPush.Get() ? "1 (CS:GO)" : "0 (native)");
+		return;
+	}
+
+	const int iWant = atoi(args.Arg(1));
+	if (iWant != 0 && iWant != 1)
+	{
+		ClientPrint(player, HUD_PRINTTALK, CHAT_PREFIX "usage: !push <1|0>");
+		return;
+	}
+
+	g_cvarUseOldPush.Set(iWant != 0);
+	ClientPrint(player, HUD_PRINTTALK, CHAT_PREFIX "trigger_push behaviour is now \x06%s\x01.",
+	            iWant ? "1 (CS:GO)" : "0 (CS2 native)");
+	Message("[CS2Fixes] %s set cs2f_use_old_push -> %d\n", player->GetPlayerName(), iWant);
+}
