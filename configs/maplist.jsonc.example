@@ -1,4 +1,8 @@
 {
+	// Optional: build the whole map pool from a Steam workshop collection ID instead of
+	// listing every map below. Individual "Maps" entries still work as per-map overrides
+	// (enabled, cooldown, groups...) matched by the workshop item's title.
+	"Collection": 0,
 	"Groups":
 	{
 		// If any map in a group gets played, all maps in that group will receive the group cooldown
