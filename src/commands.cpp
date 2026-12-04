@@ -835,7 +835,7 @@ CConVar<float> g_cvarThirdPersonDistanceDefault("cs2f_thirdperson_distance_defau
 CConVar<float> g_cvarThirdPersonDistanceMin("cs2f_thirdperson_distance_min", FCVAR_NONE, "Minimum distance allowed for thirdperson", 15.0f, true, 1.0f, false, 0.0f);
 CConVar<float> g_cvarThirdPersonDistanceMax("cs2f_thirdperson_distance_max", FCVAR_NONE, "Maximum distance allowed for thirdperson", 150.0f, true, 1.0f, false, 0.0f);
 
-CON_COMMAND_CHAT(tp, "[distance] - Toggle thirdperson")
+CON_COMMAND_CHAT(thirdperson, "[distance] - Toggle thirdperson")
 {
 	if (!g_cvarThirdPersonEnable.Get() || !player)
 		return;
