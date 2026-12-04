@@ -38,6 +38,9 @@
 #include <random>
 #include <stdio.h>
 
+// Per-map overrides from maplist.jsonc, applied on top of the workshop collection entries.
+static ordered_json g_jsonMapOverrides;
+
 CMapVoteSystem* g_pMapVoteSystem = nullptr;
 
 CConVar<float> g_cvarVoteMapsCooldown("cs2f_vote_maps_cooldown", FCVAR_NONE, "Default number of hours until a map can be played again i.e. cooldown", 6.0f);
@@ -952,6 +955,235 @@ void CMapVoteSystem::StartMapDownload(float flDelay)
 	});
 }
 
+// ==== Workshop collection map pool ====
+// Fetches every child of the configured workshop collection, then resolves their
+// titles in batches so the map pool can be built from the collection alone.
+class CMapCollectionQuery;
+static std::vector<std::shared_ptr<CMapCollectionQuery>> g_vecCollectionQueries;
+
+class CMapCollectionQuery : public std::enable_shared_from_this<CMapCollectionQuery>
+{
+public:
+	static void Start(uint64 iCollectionId);
+	void OnCollectionQueryCompleted(SteamUGCQueryCompleted_t* pCompletedQuery, bool bFailed);
+	void OnBatchQueryCompleted(SteamUGCQueryCompleted_t* pCompletedQuery, bool bFailed);
+
+private:
+	CMapCollectionQuery(UGCQueryHandle_t hQuery, uint64 iCollectionId) : m_hQuery(hQuery), m_iCollectionId(iCollectionId) {}
+
+	void ReleaseCurrentQuery()
+	{
+		if (m_hQuery != k_UGCQueryHandleInvalid && GetSteamUGC())
+			GetSteamUGC()->ReleaseQueryUGCRequest(m_hQuery);
+		m_hQuery = k_UGCQueryHandleInvalid;
+	}
+
+	void Finish(bool bSucceeded);
+
+	void RequestNextBatch();
+
+	UGCQueryHandle_t m_hQuery;
+	CCallResult<CMapCollectionQuery, SteamUGCQueryCompleted_t> m_CallResult;
+	uint64 m_iCollectionId;
+	std::vector<PublishedFileId_t> m_vecChildren;
+	std::vector<std::pair<std::string, uint64>> m_vecMaps;
+	size_t m_iOffset = 0;
+	uint32 m_iBatchCount = 0;
+};
+
+void CMapCollectionQuery::Start(uint64 iCollectionId)
+{
+	if (!GetSteamUGC())
+	{
+		Message("Steam UGC is unavailable, cannot load workshop collection %llu\n", iCollectionId);
+		return;
+	}
+
+	g_vecCollectionQueries.clear();
+
+	PublishedFileId_t iCollection = iCollectionId;
+	UGCQueryHandle_t hQuery = GetSteamUGC()->CreateQueryUGCDetailsRequest(&iCollection, 1);
+
+	if (hQuery == k_UGCQueryHandleInvalid)
+	{
+		Message("Failed to create workshop collection query for %llu\n", iCollectionId);
+		return;
+	}
+
+	GetSteamUGC()->SetAllowCachedResponse(hQuery, 0);
+	SteamAPICall_t hCall = GetSteamUGC()->SendQueryUGCRequest(hQuery);
+
+	if (hCall == k_uAPICallInvalid)
+	{
+		GetSteamUGC()->ReleaseQueryUGCRequest(hQuery);
+		Message("Failed to send workshop collection query for %llu\n", iCollectionId);
+		return;
+	}
+
+	auto pQuery = std::shared_ptr<CMapCollectionQuery>(new CMapCollectionQuery(hQuery, iCollectionId));
+	g_vecCollectionQueries.push_back(pQuery);
+	pQuery->m_CallResult.Set(hCall, pQuery.get(), &CMapCollectionQuery::OnCollectionQueryCompleted);
+	Message("Loading map pool from workshop collection %llu...\n", iCollectionId);
+}
+
+void CMapCollectionQuery::OnCollectionQueryCompleted(SteamUGCQueryCompleted_t* pCompletedQuery, bool bFailed)
+{
+	if (bFailed || !pCompletedQuery || pCompletedQuery->m_eResult != k_EResultOK || !GetSteamUGC())
+	{
+		Finish(false);
+		return;
+	}
+
+	SteamUGCDetails_t details;
+
+	if (pCompletedQuery->m_unNumResultsReturned < 1 || !GetSteamUGC()->GetQueryUGCResult(m_hQuery, 0, &details) || details.m_unNumChildren == 0)
+	{
+		Finish(false);
+		return;
+	}
+
+	std::vector<PublishedFileId_t> children(details.m_unNumChildren);
+
+	if (!GetSteamUGC()->GetQueryUGCChildren(m_hQuery, 0, children.data(), (uint32)children.size()))
+	{
+		Finish(false);
+		return;
+	}
+
+	ReleaseCurrentQuery();
+	m_vecChildren = std::move(children);
+	RequestNextBatch();
+}
+
+void CMapCollectionQuery::RequestNextBatch()
+{
+	static constexpr size_t BATCH_SIZE = 100;
+
+	const size_t iRemaining = m_vecChildren.size() - m_iOffset;
+
+	if (iRemaining == 0)
+	{
+		Finish(true);
+		return;
+	}
+
+	const size_t iCount = iRemaining < BATCH_SIZE ? iRemaining : BATCH_SIZE;
+	UGCQueryHandle_t hQuery = GetSteamUGC()->CreateQueryUGCDetailsRequest(m_vecChildren.data() + m_iOffset, (uint32)iCount);
+
+	if (hQuery == k_UGCQueryHandleInvalid)
+	{
+		Finish(false);
+		return;
+	}
+
+	GetSteamUGC()->SetAllowCachedResponse(hQuery, 0);
+	SteamAPICall_t hCall = GetSteamUGC()->SendQueryUGCRequest(hQuery);
+
+	if (hCall == k_uAPICallInvalid)
+	{
+		GetSteamUGC()->ReleaseQueryUGCRequest(hQuery);
+		Finish(false);
+		return;
+	}
+
+	m_hQuery = hQuery;
+	m_iBatchCount = (uint32)iCount;
+	m_CallResult.Set(hCall, this, &CMapCollectionQuery::OnBatchQueryCompleted);
+}
+
+void CMapCollectionQuery::OnBatchQueryCompleted(SteamUGCQueryCompleted_t* pCompletedQuery, bool bFailed)
+{
+	if (bFailed || !pCompletedQuery || pCompletedQuery->m_eResult != k_EResultOK || !GetSteamUGC())
+	{
+		Finish(false);
+		return;
+	}
+
+	for (uint32 i = 0; i < pCompletedQuery->m_unNumResultsReturned; i++)
+	{
+		SteamUGCDetails_t details;
+
+		if (!GetSteamUGC()->GetQueryUGCResult(m_hQuery, i, &details) || details.m_eResult != k_EResultOK)
+			continue;
+
+		if (details.m_nConsumerAppID != 730 || details.m_eFileType != k_EWorkshopFileTypeCommunity)
+			continue;
+
+		m_vecMaps.emplace_back(std::string(details.m_rgchTitle), (uint64)details.m_nPublishedFileId);
+	}
+
+	ReleaseCurrentQuery();
+	m_iOffset += m_iBatchCount;
+	RequestNextBatch();
+}
+
+void CMapCollectionQuery::Finish(bool bSucceeded)
+{
+	if (bSucceeded)
+	{
+		g_pMapVoteSystem->ApplyCollectionMapList(m_vecMaps, true);
+	}
+	else
+	{
+		Message("Failed to load workshop collection %llu, map list stays empty\n", m_iCollectionId);
+		g_pMapVoteSystem->ApplyCollectionMapList(m_vecMaps, false);
+	}
+}
+
+void CMapVoteSystem::ApplyCollectionMapList(std::vector<std::pair<std::string, uint64>>& vecMaps, bool bReloadMap)
+{
+	m_vecMapList.clear();
+
+	for (auto& [strName, iWorkshopId] : vecMaps)
+	{
+		bool bIsEnabled = true;
+		std::string strDisplayName;
+		int iMinPlayers = 0;
+		int iMaxPlayers = 64;
+		float fCooldown = 0.0f;
+		std::vector<std::string> vecGroups;
+
+		if (g_jsonMapOverrides.contains(strName) && g_jsonMapOverrides[strName].is_object())
+		{
+			auto& jsonEntry = g_jsonMapOverrides[strName];
+			bIsEnabled = jsonEntry.value("enabled", true);
+			strDisplayName = jsonEntry.value("display_name", "");
+			iMinPlayers = jsonEntry.value("min_players", 0);
+			iMaxPlayers = jsonEntry.value("max_players", 64);
+			fCooldown = jsonEntry.value("cooldown", 0.0f);
+
+			if (jsonEntry.contains("groups") && jsonEntry["groups"].size() > 0)
+				for (auto& [key, group] : jsonEntry["groups"].items())
+					vecGroups.push_back(group);
+		}
+
+		m_vecMapList.push_back(std::make_shared<CMap>(strName, iWorkshopId, false, strDisplayName, bIsEnabled, iMinPlayers, iMaxPlayers,
+													  fCooldown, vecGroups));
+	}
+
+	m_bCollectionMapListPending = false;
+
+	if (m_vecMapList.empty())
+	{
+		Message("Workshop collection %llu produced no usable maps\n", m_iWorkshopCollectionId);
+		return;
+	}
+
+	m_bMapListLoaded = true;
+	Message("Loaded %d maps from workshop collection %llu\n", (int)m_vecMapList.size(), m_iWorkshopCollectionId);
+
+	// Same map group rebuild the hand-written list path does.
+	if (g_pGameTypes)
+		CALL_VIRTUAL(void, g_GameConfig->GetOffset("IGameTypes_CreateWorkshopMapGroup"), g_pGameTypes, "workshop");
+
+	if (bReloadMap && m_bCollectionReloadMap)
+	{
+		m_bCollectionReloadMap = false;
+		if (GetCurrentMap())
+			GetCurrentMap()->Load();
+	}
+}
+
 bool CMapVoteSystem::LoadMapList()
 {
 	// This is called when the Steam API is init'd, now is the time to register this
@@ -983,15 +1215,21 @@ bool CMapVoteSystem::LoadMapList()
 	m_timeMapListModified = std::filesystem::last_write_time(szPath);
 	LoadCooldowns();
 
+	// A collection id replaces the hand-written per-map list with the collection's children.
+	m_iWorkshopCollectionId = jsonMaps.value("Collection", (uint64)0);
+	g_jsonMapOverrides = jsonMaps.value("Maps", ordered_json());
+
 	for (auto& [strSection, jsonSection] : jsonMaps.items())
 	{
+		if (!jsonSection.is_object())
+			continue;
 		for (auto& [strEntry, jsonEntry] : jsonSection.items())
 		{
 			if (strSection == "Groups")
 			{
 				m_vecGroups.push_back(std::make_shared<CGroup>(strEntry, jsonEntry.value("enabled", true), jsonEntry.value("cooldown", 0.0f)));
 			}
-			else if (strSection == "Maps")
+			else if (strSection == "Maps" && m_iWorkshopCollectionId == 0)
 			{
 				// Seems like uint64 needs special handling
 				uint64 iWorkshopId = 0;
@@ -1017,6 +1255,14 @@ bool CMapVoteSystem::LoadMapList()
 				m_vecMapList.push_back(std::make_shared<CMap>(strEntry, iWorkshopId, false, strDisplayName, bIsEnabled, iMinPlayers, iMaxPlayers, fCooldown, vecGroups));
 			}
 		}
+	}
+
+	if (m_iWorkshopCollectionId != 0)
+	{
+		// The query is async; ApplyCollectionMapList finishes building the pool.
+		m_bCollectionMapListPending = true;
+		CMapCollectionQuery::Start(m_iWorkshopCollectionId);
+		return true;
 	}
 
 	m_pDownloadProgressTimer = CTimer::Create(0.f, TIMERFLAG_NONE, []() {
@@ -1393,6 +1639,14 @@ bool CMapVoteSystem::ReloadMapList(bool bReloadMap)
 
 	if (!g_pMapVoteSystem->LoadMapList())
 		return false;
+
+	if (m_bCollectionMapListPending)
+	{
+		// The collection query is async; ApplyCollectionMapList rebuilds the map group
+		// and reloads the map when it completes.
+		m_bCollectionReloadMap = bReloadMap;
+		return true;
+	}
 
 	// A CUtlStringList param is also expected, but we build it in our CreateWorkshopMapGroup pre-hook anyways
 	CALL_VIRTUAL(void, g_GameConfig->GetOffset("IGameTypes_CreateWorkshopMapGroup"), g_pGameTypes, "workshop");
