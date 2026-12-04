@@ -38,7 +38,7 @@ extern CConVar<bool> g_cvarEnableHide;
 #define CMDFLAG_NOHELP (1 << 0) // Don't show in !help menu
 
 #define COMMAND_PREFIX "c_"
-#define CHAT_PREFIX " \7[CS2Fixes]\1 "
+#define CHAT_PREFIX " \x06Nisa \x08|\x01 "
 
 typedef void (*FnChatCommandCallback_t)(const CCommand& args, CCSPlayerController* player);
 
