@@ -407,7 +407,7 @@ CON_COMMAND_CHAT_FLAGS(bring, "<name> - Bring a player", ADMFLAG_SLAY)
 		PrintMultiAdminAction(nType, player->GetPlayerName(), "brought");
 }
 
-CON_COMMAND_CHAT_FLAGS(noclip, "[name] - Toggle noclip on a player", ADMFLAG_CHEATS)
+CON_COMMAND_CHAT_FLAGS(cnoclip, "[name] - Toggle noclip on a player", ADMFLAG_CHEATS)
 {
 	int iNumClients = 0;
 	int pSlots[MAX_PLAYERS];
