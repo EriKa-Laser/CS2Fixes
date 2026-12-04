@@ -866,7 +866,7 @@ CON_COMMAND_CHAT(tp, "[distance] - Toggle thirdperson")
 }
 
 #if _DEBUG
-CON_COMMAND_CHAT(myuid, "- Test")
+CON_COMMAND_CHAT_FLAGS(myuid, "- Test", ADMFLAG_CHEATS)
 {
 	if (!player)
 		return;
@@ -876,7 +876,7 @@ CON_COMMAND_CHAT(myuid, "- Test")
 	ClientPrint(player, HUD_PRINTTALK, CHAT_PREFIX "Your userid is %i, slot: %i, retrieved slot: %i", g_pEngineServer2->GetPlayerUserId(iPlayer).Get(), iPlayer, g_playerManager->GetSlotFromUserId(g_pEngineServer2->GetPlayerUserId(iPlayer).Get()));
 }
 
-CON_COMMAND_CHAT(myhandle, "- Test")
+CON_COMMAND_CHAT_FLAGS(myhandle, "- Test", ADMFLAG_CHEATS)
 {
 	if (!player)
 		return;
@@ -932,7 +932,7 @@ CON_COMMAND_CHAT(say, "<message> - Say something using console")
 	ClientPrintAll(HUD_PRINTTALK, "%s", args.ArgS());
 }
 
-CON_COMMAND_CHAT(test_target, "<name> [blocked flag] [...] - Test string targetting")
+CON_COMMAND_CHAT_FLAGS(test_target, "<name> [blocked flag] [...] - Test string targetting", ADMFLAG_CHEATS)
 {
 	if (!player)
 		return;
@@ -984,7 +984,7 @@ CON_COMMAND_CHAT(test_target, "<name> [blocked flag] [...] - Test string targett
 	}
 }
 
-CON_COMMAND_CHAT(particle, "- Spawn a particle")
+CON_COMMAND_CHAT_FLAGS(particle, "- Spawn a particle", ADMFLAG_CHEATS)
 {
 	if (!player)
 		return;
@@ -1005,7 +1005,7 @@ CON_COMMAND_CHAT(particle, "- Spawn a particle")
 	Message("You have spawned a particle with effect name: %s\n", particle->m_iszEffectName().String());
 }
 
-CON_COMMAND_CHAT(dispatch_particle, "- Test")
+CON_COMMAND_CHAT_FLAGS(dispatch_particle, "- Test", ADMFLAG_CHEATS)
 {
 	if (!player)
 		return;
@@ -1016,7 +1016,7 @@ CON_COMMAND_CHAT(dispatch_particle, "- Test")
 	player->GetPawn()->DispatchParticle(args[1], &filter);
 }
 
-CON_COMMAND_CHAT(emitsound, "- Emit a sound from the entity under crosshair")
+CON_COMMAND_CHAT_FLAGS(emitsound, "- Emit a sound from the entity under crosshair", ADMFLAG_CHEATS)
 {
 	if (!player)
 		return;
@@ -1055,7 +1055,7 @@ CON_COMMAND_CHAT(getstats, "- Get your stats")
 	ClientPrint(player, HUD_PRINTTALK, CHAT_PREFIX "Damage: %d", stats->m_iDamage.Get());
 }
 
-CON_COMMAND_CHAT(setkills, "- Set your kills")
+CON_COMMAND_CHAT_FLAGS(setkills, "- Set your kills", ADMFLAG_CHEATS)
 {
 	if (!player)
 		return;
@@ -1065,7 +1065,7 @@ CON_COMMAND_CHAT(setkills, "- Set your kills")
 	ClientPrint(player, HUD_PRINTTALK, CHAT_PREFIX "You have set your kills to %d.", atoi(args[1]));
 }
 
-CON_COMMAND_CHAT(setcollisiongroup, "<group> - Set a player's collision group")
+CON_COMMAND_CHAT_FLAGS(setcollisiongroup, "<group> - Set a player's collision group", ADMFLAG_CHEATS)
 {
 	int iNumClients = 0;
 	int pSlots[MAX_PLAYERS];
@@ -1087,7 +1087,7 @@ CON_COMMAND_CHAT(setcollisiongroup, "<group> - Set a player's collision group")
 	}
 }
 
-CON_COMMAND_CHAT(setsolidtype, "<solidtype> - Set a player's solid type")
+CON_COMMAND_CHAT_FLAGS(setsolidtype, "<solidtype> - Set a player's solid type", ADMFLAG_CHEATS)
 {
 	int iNumClients = 0;
 	int pSlots[MAX_PLAYERS];
@@ -1109,7 +1109,7 @@ CON_COMMAND_CHAT(setsolidtype, "<solidtype> - Set a player's solid type")
 	}
 }
 
-CON_COMMAND_CHAT(setinteraction, "<flags> - Set a player's interaction flags")
+CON_COMMAND_CHAT_FLAGS(setinteraction, "<flags> - Set a player's interaction flags", ADMFLAG_CHEATS)
 {
 	int iNumClients = 0;
 	int pSlots[MAX_PLAYERS];
@@ -1142,7 +1142,7 @@ void HttpCallbackError(HTTPRequestHandle request, EHTTPStatusCode statusCode, js
 	ClientPrintAll(HUD_PRINTTALK, response.dump().c_str());
 }
 
-CON_COMMAND_CHAT(http, "<get/post/patch/put/delete> <url> [content] - Test an HTTP request")
+CON_COMMAND_CHAT_FLAGS(http, "<get/post/patch/put/delete> <url> [content] - Test an HTTP request", ADMFLAG_ROOT)
 {
 	if (args.ArgC() < 3)
 	{
@@ -1162,7 +1162,7 @@ CON_COMMAND_CHAT(http, "<get/post/patch/put/delete> <url> [content] - Test an HT
 		g_HTTPManager.Delete(args[2], args[3], &HttpCallbackSuccess, &HttpCallbackError);
 }
 
-CON_COMMAND_CHAT(discordbot, "<bot> <message> - Send a message to a discord webhook")
+CON_COMMAND_CHAT_FLAGS(discordbot, "<bot> <message> - Send a message to a discord webhook", ADMFLAG_ROOT)
 {
 	if (args.ArgC() < 3)
 	{
@@ -1173,7 +1173,7 @@ CON_COMMAND_CHAT(discordbot, "<bot> <message> - Send a message to a discord webh
 	g_pDiscordBotManager->PostDiscordMessage(args[1], args[2]);
 }
 
-CON_COMMAND_CHAT(uitest, "<xml path> (<text>) - Spawn UI panel")
+CON_COMMAND_CHAT_FLAGS(uitest, "<xml path> (<text>) - Spawn UI panel", ADMFLAG_CHEATS)
 {
 	if (args.ArgC() < 2)
 	{
@@ -1239,3 +1239,4 @@ CON_COMMAND_CHAT_FLAGS(push, "<1|0> - trigger_push: 1 = CS:GO behaviour, 0 = CS2
 	            iWant ? "1 (CS:GO)" : "0 (CS2 native)");
 	Message("[CS2Fixes] %s set cs2f_use_old_push -> %d\n", player->GetPlayerName(), iWant);
 }
+
