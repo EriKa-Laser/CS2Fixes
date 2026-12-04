@@ -967,8 +967,14 @@ CON_COMMAND_CHAT_FLAGS(listdc, "- List recently disconnected players and their S
 
 CON_COMMAND_CHAT_FLAGS(endround, "- Immediately ends the round, client-side variant of endround", ADMFLAG_RCON)
 {
-	if (g_pGameRules)
-		g_pGameRules->TerminateRound(0.0f, CSRoundEndReason::Draw);
+	CCSGameRules* pRules = g_pGameRules;
+	if (!pRules)
+	{
+		if (auto pProxy = reinterpret_cast<CCSGameRulesProxy*>(UTIL_FindEntityByClassname(nullptr, "CCSGameRulesProxy")))
+			pRules = pProxy->m_pGameRules;
+	}
+	if (pRules)
+		pRules->TerminateRound(0.0f, CSRoundEndReason::Draw);
 }
 
 CON_COMMAND_CHAT_FLAGS(money, "<name> <amount> - Set a player's amount of money", ADMFLAG_CHEATS)
