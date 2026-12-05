@@ -202,9 +202,25 @@ bool CMap::Load()
 		return false;
 
 	if (GetWorkshopId() == 0)
+	{
 		g_pEngineServer2->ChangeLevel(GetName(), nullptr);
+	}
 	else
-		g_pEngineServer2->ServerCommand(("host_workshop_map " + std::to_string(GetWorkshopId())).c_str());
+	{
+		// A client-hosted (listen) server only mounts workshop items it is subscribed to,
+		// so subscribe and download before asking the engine to switch to the map.
+		if (GetSteamUGC())
+		{
+			GetSteamUGC()->SubscribeItem(GetWorkshopId());
+			GetSteamUGC()->DownloadItem(GetWorkshopId(), false);
+		}
+
+		std::string strCommand = "host_workshop_map " + std::to_string(GetWorkshopId());
+		CTimer::Create(1.0f, TIMERFLAG_NONE, [strCommand]() {
+			g_pEngineServer2->ServerCommand(strCommand.c_str());
+			return -1.0f;
+		});
+	}
 
 	return true;
 }
@@ -961,6 +977,23 @@ void CMapVoteSystem::StartMapDownload(float flDelay)
 class CMapCollectionQuery;
 static std::vector<std::shared_ptr<CMapCollectionQuery>> g_vecCollectionQueries;
 
+// Temporary diagnostics: write the collection loading steps to a file so a listen
+// server run can be checked without a second console.
+static void CollLog(const char *pszFormat, ...)
+{
+	char szBuffer[512];
+	va_list args;
+	va_start(args, pszFormat);
+	V_vsnprintf(szBuffer, sizeof(szBuffer), pszFormat, args);
+	va_end(args);
+
+	if (FILE *pFile = fopen("E:/cs2fixes-collection.log", "a"))
+	{
+		fprintf(pFile, "%s\n", szBuffer);
+		fclose(pFile);
+	}
+}
+
 class CMapCollectionQuery : public std::enable_shared_from_this<CMapCollectionQuery>
 {
 public:
@@ -995,6 +1028,7 @@ void CMapCollectionQuery::Start(uint64 iCollectionId)
 {
 	if (!GetSteamUGC())
 	{
+		CollLog("start: GetSteamUGC() == null, collection %llu", iCollectionId);
 		Message("Steam UGC is unavailable, cannot load workshop collection %llu\n", iCollectionId);
 		return;
 	}
@@ -1006,16 +1040,19 @@ void CMapCollectionQuery::Start(uint64 iCollectionId)
 
 	if (hQuery == k_UGCQueryHandleInvalid)
 	{
+		CollLog("start: CreateQueryUGCDetailsRequest failed");
 		Message("Failed to create workshop collection query for %llu\n", iCollectionId);
 		return;
 	}
 
 	GetSteamUGC()->SetAllowCachedResponse(hQuery, 0);
+	GetSteamUGC()->SetReturnChildren(hQuery, true);
 	SteamAPICall_t hCall = GetSteamUGC()->SendQueryUGCRequest(hQuery);
 
 	if (hCall == k_uAPICallInvalid)
 	{
 		GetSteamUGC()->ReleaseQueryUGCRequest(hQuery);
+		CollLog("start: SendQueryUGCRequest failed");
 		Message("Failed to send workshop collection query for %llu\n", iCollectionId);
 		return;
 	}
@@ -1023,11 +1060,13 @@ void CMapCollectionQuery::Start(uint64 iCollectionId)
 	auto pQuery = std::shared_ptr<CMapCollectionQuery>(new CMapCollectionQuery(hQuery, iCollectionId));
 	g_vecCollectionQueries.push_back(pQuery);
 	pQuery->m_CallResult.Set(hCall, pQuery.get(), &CMapCollectionQuery::OnCollectionQueryCompleted);
+	CollLog("start: query sent for collection %llu", iCollectionId);
 	Message("Loading map pool from workshop collection %llu...\n", iCollectionId);
 }
 
 void CMapCollectionQuery::OnCollectionQueryCompleted(SteamUGCQueryCompleted_t* pCompletedQuery, bool bFailed)
 {
+	CollLog("collection query done: bFailed=%d result=%d numResults=%u", bFailed ? 1 : 0, pCompletedQuery ? (int)pCompletedQuery->m_eResult : -1, pCompletedQuery ? pCompletedQuery->m_unNumResultsReturned : 0);
 	if (bFailed || !pCompletedQuery || pCompletedQuery->m_eResult != k_EResultOK || !GetSteamUGC())
 	{
 		Finish(false);
@@ -1035,21 +1074,27 @@ void CMapCollectionQuery::OnCollectionQueryCompleted(SteamUGCQueryCompleted_t* p
 	}
 
 	SteamUGCDetails_t details;
+	const bool bGotDetail = GetSteamUGC()->GetQueryUGCResult(m_hQuery, 0, &details);
+	CollLog("collection detail: got=%d eResult=%d fileType=%d appId=%u numChildren=%u", bGotDetail ? 1 : 0, bGotDetail ? (int)details.m_eResult : -1, bGotDetail ? (int)details.m_eFileType : -1, bGotDetail ? details.m_nConsumerAppID : 0, bGotDetail ? details.m_unNumChildren : 0);
 
-	if (pCompletedQuery->m_unNumResultsReturned < 1 || !GetSteamUGC()->GetQueryUGCResult(m_hQuery, 0, &details) || details.m_unNumChildren == 0)
+	if (pCompletedQuery->m_unNumResultsReturned < 1 || !bGotDetail || details.m_unNumChildren == 0)
 	{
+		CollLog("collection detail check failed: numResults=%u got=%d numChildren=%u", pCompletedQuery->m_unNumResultsReturned, bGotDetail ? 1 : 0, bGotDetail ? details.m_unNumChildren : 0);
 		Finish(false);
 		return;
 	}
 
+	CollLog("collection details: numChildren=%u", details.m_unNumChildren);
 	std::vector<PublishedFileId_t> children(details.m_unNumChildren);
 
 	if (!GetSteamUGC()->GetQueryUGCChildren(m_hQuery, 0, children.data(), (uint32)children.size()))
 	{
+		CollLog("GetQueryUGCChildren failed (numChildren=%u)", (unsigned)children.size());
 		Finish(false);
 		return;
 	}
 
+	CollLog("children fetched: %u", (unsigned)children.size());
 	ReleaseCurrentQuery();
 	m_vecChildren = std::move(children);
 	RequestNextBatch();
@@ -1111,6 +1156,7 @@ void CMapCollectionQuery::OnBatchQueryCompleted(SteamUGCQueryCompleted_t* pCompl
 
 		m_vecMaps.emplace_back(std::string(details.m_rgchTitle), (uint64)details.m_nPublishedFileId);
 	}
+	CollLog("batch done: offset=%u batchCount=%u results=%u totalAccepted=%u", (unsigned)m_iOffset, m_iBatchCount, pCompletedQuery->m_unNumResultsReturned, (unsigned)m_vecMaps.size());
 
 	ReleaseCurrentQuery();
 	m_iOffset += m_iBatchCount;
@@ -1119,6 +1165,7 @@ void CMapCollectionQuery::OnBatchQueryCompleted(SteamUGCQueryCompleted_t* pCompl
 
 void CMapCollectionQuery::Finish(bool bSucceeded)
 {
+	CollLog("finish: succeeded=%d maps=%u", bSucceeded ? 1 : 0, (unsigned)m_vecMaps.size());
 	if (bSucceeded)
 	{
 		g_pMapVoteSystem->ApplyCollectionMapList(m_vecMaps, true);
@@ -1132,6 +1179,7 @@ void CMapCollectionQuery::Finish(bool bSucceeded)
 
 void CMapVoteSystem::ApplyCollectionMapList(std::vector<std::pair<std::string, uint64>>& vecMaps, bool bReloadMap)
 {
+	CollLog("apply: %u collection maps, reload=%d", (unsigned)vecMaps.size(), bReloadMap ? 1 : 0);
 	m_vecMapList.clear();
 
 	for (auto& [strName, iWorkshopId] : vecMaps)
