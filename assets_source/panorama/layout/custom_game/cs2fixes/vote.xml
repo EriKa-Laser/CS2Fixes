@@ -1,0 +1,63 @@
+<root>
+	<styles>
+		<include src="file://{resources}/styles/custom_game/cs2fixes/vote.css" />
+	</styles>
+	<Panel class="Root" hittest="false">
+		<Panel id="VotePanel" class="vote-panel hidden">
+			<Panel class="vote-header">
+				<Label class="vote-title" text="下一张地图投票" />
+				<Label id="VoteTimeLeft" class="vote-status" text="剩余 {s:VoteTimeLeft} 秒" />
+				<Label id="VoteCast" class="vote-status" text="已投 {s:VoteCast} 人" />
+			</Panel>
+			<Panel class="vote-columns">
+				<Label class="vote-col-index" text="选项" />
+				<Label class="vote-col-name" text="地图名称" />
+				<Label class="vote-col-cn" text="中文译名" />
+				<Label class="vote-col-tag" text="标签" />
+				<Label class="vote-col-count" text="票数" />
+			</Panel>
+			<Button id="vote_row0" class="vote-row">
+				<Label class="vote-col-index" text="1" />
+				<Label id="VoteRowName0" class="vote-col-name" text="{s:VoteRowName}" />
+				<Label id="VoteRowCn0" class="vote-col-cn" text="{s:VoteRowCn}" />
+				<Label id="VoteRowTag0" class="vote-col-tag" text="{s:VoteRowTag}" />
+				<Label id="VoteRowCount0" class="vote-col-count" text="{s:VoteRowCount}" />
+			</Button>
+			<Button id="vote_row1" class="vote-row">
+				<Label class="vote-col-index" text="2" />
+				<Label id="VoteRowName1" class="vote-col-name" text="{s:VoteRowName}" />
+				<Label id="VoteRowCn1" class="vote-col-cn" text="{s:VoteRowCn}" />
+				<Label id="VoteRowTag1" class="vote-col-tag" text="{s:VoteRowTag}" />
+				<Label id="VoteRowCount1" class="vote-col-count" text="{s:VoteRowCount}" />
+			</Button>
+			<Button id="vote_row2" class="vote-row">
+				<Label class="vote-col-index" text="3" />
+				<Label id="VoteRowName2" class="vote-col-name" text="{s:VoteRowName}" />
+				<Label id="VoteRowCn2" class="vote-col-cn" text="{s:VoteRowCn}" />
+				<Label id="VoteRowTag2" class="vote-col-tag" text="{s:VoteRowTag}" />
+				<Label id="VoteRowCount2" class="vote-col-count" text="{s:VoteRowCount}" />
+			</Button>
+			<Button id="vote_row3" class="vote-row">
+				<Label class="vote-col-index" text="4" />
+				<Label id="VoteRowName3" class="vote-col-name" text="{s:VoteRowName}" />
+				<Label id="VoteRowCn3" class="vote-col-cn" text="{s:VoteRowCn}" />
+				<Label id="VoteRowTag3" class="vote-col-tag" text="{s:VoteRowTag}" />
+				<Label id="VoteRowCount3" class="vote-col-count" text="{s:VoteRowCount}" />
+			</Button>
+			<Button id="vote_row4" class="vote-row">
+				<Label class="vote-col-index" text="5" />
+				<Label id="VoteRowName4" class="vote-col-name" text="{s:VoteRowName}" />
+				<Label id="VoteRowCn4" class="vote-col-cn" text="{s:VoteRowCn}" />
+				<Label id="VoteRowTag4" class="vote-col-tag" text="{s:VoteRowTag}" />
+				<Label id="VoteRowCount4" class="vote-col-count" text="{s:VoteRowCount}" />
+			</Button>
+			<Button id="vote_row5" class="vote-row">
+				<Label class="vote-col-index" text="6" />
+				<Label id="VoteRowName5" class="vote-col-name" text="{s:VoteRowName}" />
+				<Label id="VoteRowCn5" class="vote-col-cn" text="{s:VoteRowCn}" />
+				<Label id="VoteRowTag5" class="vote-col-tag" text="{s:VoteRowTag}" />
+				<Label id="VoteRowCount5" class="vote-col-count" text="{s:VoteRowCount}" />
+			</Button>
+		</Panel>
+	</Panel>
+</root>

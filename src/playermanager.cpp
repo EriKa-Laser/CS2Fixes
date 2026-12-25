@@ -161,7 +161,14 @@ void ZEPlayer::CheckAdmin()
 
 bool ZEPlayer::IsAdminFlagSet(uint64 iFlag)
 {
-	return !iFlag || (m_iAdminFlags & iFlag);
+	if (!iFlag)
+		return true;
+
+	// Root (z) grants every admin flag, like SourceMod.
+	if (m_iAdminFlags & ADMFLAG_ROOT)
+		return true;
+
+	return (m_iAdminFlags & iFlag) != 0;
 }
 
 int ZEPlayer::GetHideDistance()

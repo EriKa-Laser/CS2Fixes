@@ -977,6 +977,25 @@ CON_COMMAND_CHAT_FLAGS(endround, "- Immediately ends the round, client-side vari
 		pRules->TerminateRound(0.0f, CSRoundEndReason::Draw);
 }
 
+CON_COMMAND_CHAT_FLAGS(ctwin, "- Immediately ends the round with a Counter-Terrorist win", ADMFLAG_RCON)
+{
+	CCSGameRules* pRules = g_pGameRules;
+	if (!pRules)
+	{
+		if (auto pProxy = reinterpret_cast<CCSGameRulesProxy*>(UTIL_FindEntityByClassname(nullptr, "CCSGameRulesProxy")))
+			pRules = pProxy->m_pGameRules;
+	}
+	if (pRules)
+	{
+		// cs2kz sets m_iRoundWinStatus to 1 (= WINNER_DRAW) at every round start,
+		// which makes CCSGameRules::TerminateRound() return immediately
+		// (it only does anything when the round is still in progress).
+		pRules->m_iRoundWinStatus = 0;
+		// 7s: keep the round-win panel up before the next round (and the next chapter) starts
+		pRules->TerminateRound(7.0f, CSRoundEndReason::CTWin);
+	}
+}
+
 CON_COMMAND_CHAT_FLAGS(money, "<name> <amount> - Set a player's amount of money", ADMFLAG_CHEATS)
 {
 	if (args.ArgC() < 3)

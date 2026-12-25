@@ -24,6 +24,7 @@
 #include "engine2/inetworkgameserver.h"
 #include "engine2/ivengineserver2.h"
 #include "entity/cgamerules.h"
+#include "entity/customhudlayout.h"
 #include "eventlistener.h"
 #include "mapmigrations.h"
 #include "playermanager.h"
@@ -48,6 +49,17 @@ CConVar<float> g_cvarVoteMapsCooldownRng("cs2f_vote_maps_cooldown_rng", FCVAR_NO
 CConVar<int> g_cvarVoteMaxNominations("cs2f_vote_max_nominations", FCVAR_NONE, "Number of nominations to include per vote, out of a maximum of 10", 10, true, 0, true, 10);
 CConVar<int> g_cvarVoteMaxMaps("cs2f_vote_max_maps", FCVAR_NONE, "Number of total maps to include per vote, including nominations, out of a maximum of 10", 10, true, 2, true, 10);
 CConVar<int> g_cvarVoteBypassCooldownMaxCount("cs2f_vote_bypass_cd_max_count", FCVAR_NONE, "Maximum amount of players allowed to enable bypassing map cooldowns", 0, true, 0, false, 0);
+CConVar<bool> g_cvarVoteHudEnable("cs2f_vote_hud", FCVAR_NONE, "Use the custom HUD map vote (5 maps + extend) instead of the engine end-of-match vote", true);
+CConVar<float> g_cvarVoteHudDuration("cs2f_vote_hud_duration", FCVAR_NONE, "Seconds the HUD map vote stays open", 30.0f, true, 5.0f, false, 120.0f);
+
+
+#define HUD_VOTE_MAX_MAPS 5
+#define HUD_VOTE_MAX_OPTIONS 6
+
+static const char* const kHudTextUnset = "\xE6\x97\xA0";
+static const char* const kHudTextDash = "\xE2\x80\x94";
+static const char* const kHudTextExtend = "\xE4\xBF\x9D\xE6\x8C\x81\xE5\xBD\x93\xE5\x89\x8D\xE5\x9C\xB0\xE5\x9B\xBE";
+static const char* const kHudTextVotesSuffix = " \xE7\xA5\xA8";
 
 CON_COMMAND_CHAT_FLAGS(reload_map_list, "- Reload map list, also reloads current map on completion", ADMFLAG_ROOT)
 {
@@ -100,6 +112,9 @@ CON_COMMAND_CHAT(nominate, "[mapname] - Nominate a map (empty to clear nominatio
 
 	g_pMapVoteSystem->AttemptNomination(player, args.ArgC() < 2 ? "" : args[1]);
 }
+
+// Short pinyin alias for !nominate (yd = 预定).
+static auto nominate_yd_chat_command = CChatCommand::Create("yd", nominate_callback, "[mapname] - Nominate a map (empty to clear nomination or list all maps)");
 
 CON_COMMAND_CHAT(nomlist, "- List the list of nominations")
 {
@@ -243,6 +258,13 @@ void CMapVoteSystem::OnLevelInit(const char* pszMapName)
 	m_bIsVoteOngoing = false;
 	m_bIntermissionStarted = false;
 	m_pForcedNextMap = nullptr;
+	m_bMapChangeScheduled = false;
+	m_bHudVoteStartedByIntermission = false;
+	m_bHudVote = false;
+	m_bHudExtendOption = false;
+	m_iHudVoteTimeLeft = 0;
+	m_pHudVoteTimer.reset();
+	DestroyHudVote();
 
 	for (int i = 0; i < MAX_PLAYERS; i++)
 		ClearPlayerInfo(i);
@@ -250,7 +272,7 @@ void CMapVoteSystem::OnLevelInit(const char* pszMapName)
 	// Delay one tick to override any .cfg's
 	CTimer::Create(0.02f, TIMERFLAG_MAP, []() {
 		g_pEngineServer2->ServerCommand("mp_match_end_changelevel 0");
-		g_pEngineServer2->ServerCommand("mp_endmatch_votenextmap 1");
+		g_pEngineServer2->ServerCommand(g_cvarVoteHudEnable.Get() ? "mp_endmatch_votenextmap 0" : "mp_endmatch_votenextmap 1");
 
 		return -1.0f;
 	});
@@ -261,6 +283,9 @@ void CMapVoteSystem::StartVote()
 	if (!g_cvarVoteManagerEnable.Get() || !g_pGameRules)
 		return;
 
+	if (m_bIsVoteOngoing || m_bMapChangeScheduled)
+		return;
+
 	m_bIsVoteOngoing = true;
 
 	// Select random maps that meet requirements to appear
@@ -269,7 +294,12 @@ void CMapVoteSystem::StartVote()
 		if (GetMapByIndex(i)->IsAvailable())
 			vecPossibleMaps.push_back(i);
 
-	m_iVoteSize = std::min((int)vecPossibleMaps.size(), g_cvarVoteMaxMaps.Get());
+	bool bHudVote = g_cvarVoteHudEnable.Get();
+	int iMaxVoteMaps = g_cvarVoteMaxMaps.Get();
+	if (bHudVote)
+		iMaxVoteMaps = std::min(iMaxVoteMaps, (int)HUD_VOTE_MAX_MAPS);
+
+	m_iVoteSize = std::min((int)vecPossibleMaps.size(), iMaxVoteMaps);
 	bool bAbort = false;
 	std::shared_ptr<CMap> pAlternativeMap;
 
@@ -310,6 +340,9 @@ void CMapVoteSystem::StartVote()
 		}
 
 		m_bIsVoteOngoing = false;
+		m_bHudVote = false;
+		m_bHudExtendOption = false;
+		m_bMapChangeScheduled = true;
 		return;
 	}
 
@@ -373,6 +406,22 @@ void CMapVoteSystem::StartVote()
 			CMapSystemWorkshopDetailsQuery::Create(iWorkshopId);
 	}
 
+	if (bHudVote)
+	{
+		m_bHudVote = true;
+		// The 6th option is "keep the current map" rather than a real time extension.
+		// cs2kz forces mp_timelimit to 1500, so extending the clock would be undone.
+		m_bHudExtendOption = true;
+
+		m_iHudVoteTimeLeft = (int)g_cvarVoteHudDuration.Get();
+		CreateHudVote();
+		m_pHudVoteTimer = CTimer::Create(1.0f, TIMERFLAG_MAP, []() {
+			return g_pMapVoteSystem->HudVoteTick();
+		});
+
+		return;
+	}
+
 	static ConVarRefAbstract mp_endmatch_votenextleveltime("mp_endmatch_votenextleveltime");
 	static ConVarRefAbstract mp_match_restart_delay("mp_match_restart_delay");
 
@@ -386,6 +435,176 @@ void CMapVoteSystem::StartVote()
 		g_pMapVoteSystem->FinishVote();
 		return -1.0;
 	});
+}
+
+int CMapVoteSystem::GetVoteOptionCount()
+{
+	return m_iVoteSize + (m_bHudExtendOption ? 1 : 0);
+}
+
+void CMapVoteSystem::CreateHudVote()
+{
+	m_hHudLayout = CCSCustomHudLayout::Create("cs2fixes/vote");
+	if (!m_hHudLayout.Get())
+	{
+		Message("Failed to create the HUD vote layout!\n");
+		return;
+	}
+
+	m_hHudLayout->SetClickCallback([](CCSPlayerController* pController, CCSCustomHudLayout* pHud, const std::string& sButtonId) {
+		if (!pController || !g_pMapVoteSystem)
+			return;
+
+		if (sButtonId.compare(0, 8, "vote_row") != 0 || sButtonId.size() <= 8)
+			return;
+
+		int iOption = sButtonId[8] - '0';
+		g_pMapVoteSystem->RegisterPlayerVote(pController->GetPlayerSlot(), iOption);
+	});
+
+	UpdateHudVote();
+}
+
+void CMapVoteSystem::DestroyHudVote()
+{
+	m_bHudVote = false;
+	m_bHudExtendOption = false;
+	m_pHudVoteTimer.reset();
+
+	CCSCustomHudLayout* pHud = m_hHudLayout.Get();
+	if (!pHud)
+		return;
+
+	if (GetGlobals())
+	{
+		for (int i = 0; i < GetGlobals()->maxClients; i++)
+		{
+			auto pController = CCSPlayerController::FromSlot(i);
+			if (!pController || !pController->IsConnected())
+				continue;
+
+			pHud->SetHasClass("VotePanel", "hidden", true, pController);
+			pHud->SetInputCaptureEnabled(false, pController);
+		}
+	}
+
+	pHud->Remove();
+	m_hHudLayout = nullptr;
+}
+
+void CMapVoteSystem::UpdateHudVote()
+{
+	if (!m_hHudLayout.Get() || !g_pGameRules || !GetGlobals())
+		return;
+
+	CCSCustomHudLayout* pHud = m_hHudLayout.Get();
+	int iOptionCount = GetVoteOptionCount();
+	int iExtendOption = m_bHudExtendOption ? m_iVoteSize : -1;
+
+	int arrVotes[10] = {0};
+	int iCastCount = 0;
+	for (int i = 0; i < GetGlobals()->maxClients; i++)
+	{
+		auto pController = CCSPlayerController::FromSlot(i);
+		int iVote = m_arrPlayerVotes[i];
+		if (pController && pController->IsConnected() && iVote >= 0 && iVote < iOptionCount)
+		{
+			arrVotes[iVote]++;
+			iCastCount++;
+		}
+	}
+
+	std::string sTimeLeft = std::to_string(m_iHudVoteTimeLeft);
+	std::string sCastCount = std::to_string(iCastCount);
+
+	for (int i = 0; i < GetGlobals()->maxClients; i++)
+	{
+		auto pController = CCSPlayerController::FromSlot(i);
+		if (!pController || !pController->IsConnected())
+			continue;
+
+		pHud->SetDialogVariableString("VoteTimeLeft", "VoteTimeLeft", sTimeLeft, pController);
+		pHud->SetDialogVariableString("VoteCast", "VoteCast", sCastCount, pController);
+		pHud->SetHasClass("VotePanel", "hidden", false, pController);
+		pHud->SetInputCaptureEnabled(true, pController);
+
+		for (int r = 0; r < HUD_VOTE_MAX_OPTIONS; r++)
+		{
+			std::string sRowId = "vote_row" + std::to_string(r);
+			bool bShown = r < iOptionCount;
+			pHud->SetHasClass(sRowId, "hidden", !bShown, pController);
+			if (!bShown)
+				continue;
+
+			std::string sName;
+			std::string sCn;
+			std::string sTag;
+
+			if (r == iExtendOption)
+			{
+				sName = kHudTextExtend;
+				sCn = kHudTextDash;
+				sTag = kHudTextDash;
+			}
+			else
+			{
+				int iMapIndex = g_pGameRules->m_nEndMatchMapGroupVoteOptions[r];
+				auto pMap = GetMapByIndex(iMapIndex);
+				sName = pMap ? pMap->GetName() : "?";
+				sCn = kHudTextUnset;
+				sTag = kHudTextUnset;
+			}
+
+			pHud->SetDialogVariableString("VoteRowName" + std::to_string(r), "VoteRowName", sName, pController);
+			pHud->SetDialogVariableString("VoteRowCn" + std::to_string(r), "VoteRowCn", sCn, pController);
+			pHud->SetDialogVariableString("VoteRowTag" + std::to_string(r), "VoteRowTag", sTag, pController);
+			pHud->SetDialogVariableString("VoteRowCount" + std::to_string(r), "VoteRowCount", std::to_string(arrVotes[r]) + kHudTextVotesSuffix, pController);
+			pHud->SetHasClass(sRowId, "voted", m_arrPlayerVotes[i] == r, pController);
+		}
+	}
+}
+
+float CMapVoteSystem::HudVoteTick()
+{
+	if (!m_bHudVote)
+		return -1.0f;
+
+	if (!m_bIsVoteOngoing)
+	{
+		DestroyHudVote();
+		return -1.0f;
+	}
+
+	if (!m_hHudLayout.Get())
+	{
+		FinishVote();
+		return -1.0f;
+	}
+
+	if (m_iHudVoteTimeLeft > 0)
+		m_iHudVoteTimeLeft--;
+
+	if (m_iHudVoteTimeLeft <= 0)
+	{
+		FinishVote();
+		return -1.0f;
+	}
+
+	UpdateHudVote();
+	return 1.0f;
+}
+
+void CMapVoteSystem::OnMatchEndIntermission()
+{
+	if (!g_cvarVoteManagerEnable.Get() || !g_pGameRules)
+		return;
+
+	if (m_bMapChangeScheduled || m_bIsVoteOngoing)
+		return;
+
+	m_bHudVoteStartedByIntermission = true;
+	m_bIntermissionStarted = true;
+	StartVote();
 }
 
 int CMapVoteSystem::GetTotalNominations(int iMapIndex)
@@ -412,10 +631,54 @@ void CMapVoteSystem::FinishVote()
 	// Clean up the ongoing voting state and variables
 	m_bIsVoteOngoing = false;
 
+	bool bWasHudVote = m_bHudVote;
+	bool bIsExtendOption = m_bHudExtendOption;
+	int iExtendVoteIndex = bIsExtendOption ? m_iVoteSize : -1;
+
 	// Get the winning map
 	bool bIsNextMapVoted = UpdateWinningMap();
 	int iNextMapVoteIndex = WinningMapIndex();
 	char buffer[256];
+
+	if (bIsExtendOption && iNextMapVoteIndex == iExtendVoteIndex)
+	{
+		V_snprintf(buffer, sizeof(buffer), "The vote has ended. The current map will be kept!\n");
+		ClientPrintAll(HUD_PRINTTALK, buffer);
+		Message(buffer);
+
+		if (GetGlobals())
+		{
+			int arrMapVotes[10] = {0};
+			Message("Map vote result --- total votes per option:\n");
+			for (int i = 0; i < GetGlobals()->maxClients; i++)
+			{
+				auto pController = CCSPlayerController::FromSlot(i);
+				int iPlayerVotedIndex = m_arrPlayerVotes[i];
+				if (pController && pController->IsConnected() && iPlayerVotedIndex >= 0)
+					arrMapVotes[iPlayerVotedIndex]++;
+			}
+			for (int i = 0; i < GetVoteOptionCount(); i++)
+				Message("- option %i got %d votes\n", i, arrMapVotes[i]);
+		}
+
+		// If the vote was started at the end of the match, keeping the current map
+		// means restarting it (otherwise the match would stay at its time limit).
+		if (m_bHudVoteStartedByIntermission)
+		{
+			auto pCurrentMap = GetCurrentMap();
+			m_bMapChangeScheduled = true;
+			CTimer::Create(1.0f, TIMERFLAG_MAP, [pCurrentMap]() {
+				if (pCurrentMap)
+					pCurrentMap->Load();
+				return -1.0f;
+			});
+		}
+
+		if (bWasHudVote)
+			DestroyHudVote();
+
+		return;
+	}
 
 	if (iNextMapVoteIndex == -1)
 	{
@@ -455,6 +718,11 @@ void CMapVoteSystem::FinishVote()
 	}
 
 	// Wait a second and force-change the map
+	if (bWasHudVote)
+		DestroyHudVote();
+
+	m_bMapChangeScheduled = true;
+
 	CTimer::Create(1.0, TIMERFLAG_MAP, [pNextMap]() {
 		pNextMap->Load();
 		return -1.0f;
@@ -465,20 +733,31 @@ bool CMapVoteSystem::RegisterPlayerVote(CPlayerSlot iPlayerSlot, int iVoteOption
 {
 	CCSPlayerController* pController = CCSPlayerController::FromSlot(iPlayerSlot);
 	if (!pController || !m_bIsVoteOngoing || !g_pGameRules) return false;
-	if (iVoteOption < 0 || iVoteOption >= m_iVoteSize) return false;
+	if (iVoteOption < 0 || iVoteOption >= GetVoteOptionCount()) return false;
 
 	// Filter out votes on invalid maps
-	int iMapIndexToVote = g_pGameRules->m_nEndMatchMapGroupVoteOptions[iVoteOption];
-	if (iMapIndexToVote < 0 || iMapIndexToVote >= GetMapListSize()) return false;
+	bool bExtendVote = m_bHudExtendOption && iVoteOption == m_iVoteSize;
+	int iMapIndexToVote = -1;
+	if (!bExtendVote)
+	{
+		iMapIndexToVote = g_pGameRules->m_nEndMatchMapGroupVoteOptions[iVoteOption];
+		if (iMapIndexToVote < 0 || iMapIndexToVote >= GetMapListSize()) return false;
+	}
 
 	// Set the vote for the player
 	int iSlot = pController->GetPlayerSlot();
 	m_arrPlayerVotes[iSlot] = iVoteOption;
 
-	Message("Adding vote to map %i (%s) for player %s (slot %i).\n", iVoteOption, GetMapName(iMapIndexToVote), pController->GetPlayerName(), iSlot);
+	if (bExtendVote)
+		Message("Adding extend vote for player %s (slot %i).\n", pController->GetPlayerName(), iSlot);
+	else
+		Message("Adding vote to map %i (%s) for player %s (slot %i).\n", iVoteOption, GetMapName(iMapIndexToVote), pController->GetPlayerName(), iSlot);
 
 	// Update the winning map for every player vote
 	UpdateWinningMap();
+
+	if (m_bHudVote)
+		UpdateHudVote();
 
 	return true;
 }
@@ -486,7 +765,7 @@ bool CMapVoteSystem::RegisterPlayerVote(CPlayerSlot iPlayerSlot, int iVoteOption
 bool CMapVoteSystem::UpdateWinningMap()
 {
 	int iWinningMapIndex = WinningMapIndex();
-	if (iWinningMapIndex >= 0 && g_pGameRules)
+	if (iWinningMapIndex >= 0 && iWinningMapIndex < m_iVoteSize && g_pGameRules)
 	{
 		g_pGameRules->m_nEndMatchMapVoteWinner = iWinningMapIndex;
 		return true;
@@ -510,18 +789,18 @@ int CMapVoteSystem::WinningMapIndex()
 
 	// Identify the max. number of votes
 	int iMaxVotes = 0;
-	for (int i = 0; i < m_iVoteSize; i++)
+	for (int i = 0; i < GetVoteOptionCount(); i++)
 		iMaxVotes = (arrMapVotes[i] > iMaxVotes) ? arrMapVotes[i] : iMaxVotes;
 
 	// Identify how many maps are tied with the max number of votes
 	int iMapsWithMaxVotes = 0;
-	for (int i = 0; i < m_iVoteSize; i++)
+	for (int i = 0; i < GetVoteOptionCount(); i++)
 		if (arrMapVotes[i] == iMaxVotes) iMapsWithMaxVotes++;
 
 	// Break ties: 'random' map with the most votes
 	int iWinningMapTieBreak = m_iRandomWinnerShift % iMapsWithMaxVotes;
 	int iWinningMapCount = 0;
-	for (int i = 0; i < m_iVoteSize; i++)
+	for (int i = 0; i < GetVoteOptionCount(); i++)
 	{
 		if (arrMapVotes[i] == iMaxVotes)
 		{
@@ -977,32 +1256,15 @@ void CMapVoteSystem::StartMapDownload(float flDelay)
 class CMapCollectionQuery;
 static std::vector<std::shared_ptr<CMapCollectionQuery>> g_vecCollectionQueries;
 
-// Temporary diagnostics: write the collection loading steps to a file so a listen
-// server run can be checked without a second console.
-static void CollLog(const char *pszFormat, ...)
-{
-	char szBuffer[512];
-	va_list args;
-	va_start(args, pszFormat);
-	V_vsnprintf(szBuffer, sizeof(szBuffer), pszFormat, args);
-	va_end(args);
-
-	if (FILE *pFile = fopen("E:/cs2fixes-collection.log", "a"))
-	{
-		fprintf(pFile, "%s\n", szBuffer);
-		fclose(pFile);
-	}
-}
-
 class CMapCollectionQuery : public std::enable_shared_from_this<CMapCollectionQuery>
 {
 public:
-	static void Start(uint64 iCollectionId);
+	static void Start(uint64 iCollectionId, int iAttempt = 1);
 	void OnCollectionQueryCompleted(SteamUGCQueryCompleted_t* pCompletedQuery, bool bFailed);
 	void OnBatchQueryCompleted(SteamUGCQueryCompleted_t* pCompletedQuery, bool bFailed);
 
 private:
-	CMapCollectionQuery(UGCQueryHandle_t hQuery, uint64 iCollectionId) : m_hQuery(hQuery), m_iCollectionId(iCollectionId) {}
+	CMapCollectionQuery(UGCQueryHandle_t hQuery, uint64 iCollectionId, int iAttempt) : m_hQuery(hQuery), m_iCollectionId(iCollectionId), m_iAttempt(iAttempt) {}
 
 	void ReleaseCurrentQuery()
 	{
@@ -1022,13 +1284,13 @@ private:
 	std::vector<std::pair<std::string, uint64>> m_vecMaps;
 	size_t m_iOffset = 0;
 	uint32 m_iBatchCount = 0;
+	int m_iAttempt = 1;
 };
 
-void CMapCollectionQuery::Start(uint64 iCollectionId)
+void CMapCollectionQuery::Start(uint64 iCollectionId, int iAttempt)
 {
 	if (!GetSteamUGC())
 	{
-		CollLog("start: GetSteamUGC() == null, collection %llu", iCollectionId);
 		Message("Steam UGC is unavailable, cannot load workshop collection %llu\n", iCollectionId);
 		return;
 	}
@@ -1040,7 +1302,6 @@ void CMapCollectionQuery::Start(uint64 iCollectionId)
 
 	if (hQuery == k_UGCQueryHandleInvalid)
 	{
-		CollLog("start: CreateQueryUGCDetailsRequest failed");
 		Message("Failed to create workshop collection query for %llu\n", iCollectionId);
 		return;
 	}
@@ -1052,21 +1313,18 @@ void CMapCollectionQuery::Start(uint64 iCollectionId)
 	if (hCall == k_uAPICallInvalid)
 	{
 		GetSteamUGC()->ReleaseQueryUGCRequest(hQuery);
-		CollLog("start: SendQueryUGCRequest failed");
 		Message("Failed to send workshop collection query for %llu\n", iCollectionId);
 		return;
 	}
 
-	auto pQuery = std::shared_ptr<CMapCollectionQuery>(new CMapCollectionQuery(hQuery, iCollectionId));
+	auto pQuery = std::shared_ptr<CMapCollectionQuery>(new CMapCollectionQuery(hQuery, iCollectionId, iAttempt));
 	g_vecCollectionQueries.push_back(pQuery);
 	pQuery->m_CallResult.Set(hCall, pQuery.get(), &CMapCollectionQuery::OnCollectionQueryCompleted);
-	CollLog("start: query sent for collection %llu", iCollectionId);
 	Message("Loading map pool from workshop collection %llu...\n", iCollectionId);
 }
 
 void CMapCollectionQuery::OnCollectionQueryCompleted(SteamUGCQueryCompleted_t* pCompletedQuery, bool bFailed)
 {
-	CollLog("collection query done: bFailed=%d result=%d numResults=%u", bFailed ? 1 : 0, pCompletedQuery ? (int)pCompletedQuery->m_eResult : -1, pCompletedQuery ? pCompletedQuery->m_unNumResultsReturned : 0);
 	if (bFailed || !pCompletedQuery || pCompletedQuery->m_eResult != k_EResultOK || !GetSteamUGC())
 	{
 		Finish(false);
@@ -1075,26 +1333,21 @@ void CMapCollectionQuery::OnCollectionQueryCompleted(SteamUGCQueryCompleted_t* p
 
 	SteamUGCDetails_t details;
 	const bool bGotDetail = GetSteamUGC()->GetQueryUGCResult(m_hQuery, 0, &details);
-	CollLog("collection detail: got=%d eResult=%d fileType=%d appId=%u numChildren=%u", bGotDetail ? 1 : 0, bGotDetail ? (int)details.m_eResult : -1, bGotDetail ? (int)details.m_eFileType : -1, bGotDetail ? details.m_nConsumerAppID : 0, bGotDetail ? details.m_unNumChildren : 0);
 
 	if (pCompletedQuery->m_unNumResultsReturned < 1 || !bGotDetail || details.m_unNumChildren == 0)
 	{
-		CollLog("collection detail check failed: numResults=%u got=%d numChildren=%u", pCompletedQuery->m_unNumResultsReturned, bGotDetail ? 1 : 0, bGotDetail ? details.m_unNumChildren : 0);
 		Finish(false);
 		return;
 	}
 
-	CollLog("collection details: numChildren=%u", details.m_unNumChildren);
 	std::vector<PublishedFileId_t> children(details.m_unNumChildren);
 
 	if (!GetSteamUGC()->GetQueryUGCChildren(m_hQuery, 0, children.data(), (uint32)children.size()))
 	{
-		CollLog("GetQueryUGCChildren failed (numChildren=%u)", (unsigned)children.size());
 		Finish(false);
 		return;
 	}
 
-	CollLog("children fetched: %u", (unsigned)children.size());
 	ReleaseCurrentQuery();
 	m_vecChildren = std::move(children);
 	RequestNextBatch();
@@ -1156,7 +1409,6 @@ void CMapCollectionQuery::OnBatchQueryCompleted(SteamUGCQueryCompleted_t* pCompl
 
 		m_vecMaps.emplace_back(std::string(details.m_rgchTitle), (uint64)details.m_nPublishedFileId);
 	}
-	CollLog("batch done: offset=%u batchCount=%u results=%u totalAccepted=%u", (unsigned)m_iOffset, m_iBatchCount, pCompletedQuery->m_unNumResultsReturned, (unsigned)m_vecMaps.size());
 
 	ReleaseCurrentQuery();
 	m_iOffset += m_iBatchCount;
@@ -1165,7 +1417,19 @@ void CMapCollectionQuery::OnBatchQueryCompleted(SteamUGCQueryCompleted_t* pCompl
 
 void CMapCollectionQuery::Finish(bool bSucceeded)
 {
-	CollLog("finish: succeeded=%d maps=%u", bSucceeded ? 1 : 0, (unsigned)m_vecMaps.size());
+
+	// Steam UGC can transiently fail (result=2) right after server start; retry a few times.
+	if (!bSucceeded && m_iAttempt < 4)
+	{
+		const uint64 iRetryCollection = m_iCollectionId;
+		const int iAttempt = m_iAttempt;
+		CTimer::Create(20.0f, TIMERFLAG_NONE, [iRetryCollection, iAttempt]() {
+			Message("Retrying workshop collection %llu...\n", iRetryCollection);
+			CMapCollectionQuery::Start(iRetryCollection, iAttempt + 1);
+			return -1.0f;
+		});
+		return;
+	}
 	if (bSucceeded)
 	{
 		g_pMapVoteSystem->ApplyCollectionMapList(m_vecMaps, true);
@@ -1177,9 +1441,87 @@ void CMapCollectionQuery::Finish(bool bSucceeded)
 	}
 }
 
+// Workshop titles carry decorations (e.g. "mg_kegs_course [MG]"), while the map name the
+// engine loads is the maps/<name>.vpk entry inside the workshop VPK. Resolve that name so
+// the vote list shows the real map name instead of the workshop title.
+static bool ResolveWorkshopMapName(uint64 iWorkshopId, std::string& strOutName)
+{
+	if (!iWorkshopId || !GetSteamUGC())
+		return false;
+
+	char szFolder[MAX_PATH];
+	uint64 iSizeOnDisk = 0;
+	uint32 iTimeStamp = 0;
+	if (!GetSteamUGC()->GetItemInstallInfo((PublishedFileId_t)iWorkshopId, &iSizeOnDisk, szFolder, sizeof(szFolder), &iTimeStamp) || !szFolder[0])
+		return false;
+
+	char szPath[MAX_PATH];
+	V_snprintf(szPath, sizeof(szPath), "%s/%llu_dir.vpk", szFolder, iWorkshopId);
+	FILE* pFile = fopen(szPath, "rb");
+	if (!pFile)
+	{
+		V_snprintf(szPath, sizeof(szPath), "%s/%llu.vpk", szFolder, iWorkshopId);
+		pFile = fopen(szPath, "rb");
+	}
+	if (!pFile)
+		return false;
+
+	uint32 iSignature = 0, iVersion = 0, iTreeSize = 0;
+	bool bFound = false;
+	if (fread(&iSignature, 1, 4, pFile) == 4 && fread(&iVersion, 1, 4, pFile) == 4 && fread(&iTreeSize, 1, 4, pFile) == 4 &&
+		iSignature == 0x55AA1234 && (iVersion == 1 || iVersion == 2))
+	{
+		fseek(pFile, iVersion == 1 ? 12 : 28, SEEK_SET);
+
+		auto ReadString = [&](std::string& str) {
+			str.clear();
+			int iChar;
+			while ((iChar = fgetc(pFile)) != EOF)
+			{
+				if (iChar == 0)
+					return true;
+				str.push_back((char)iChar);
+			}
+			return false;
+		};
+
+		std::string strExt, strDir, strFileName;
+		while (ReadString(strExt) && !strExt.empty())
+		{
+			while (ReadString(strDir) && !strDir.empty())
+			{
+				while (ReadString(strFileName) && !strFileName.empty())
+				{
+					uint32 iCRC = 0, iEntryOffset = 0, iEntryLength = 0;
+					uint16 iPreloadLength = 0, iArchiveIndex = 0, iTerminator = 0;
+					if (fread(&iCRC, 1, 4, pFile) != 4 || fread(&iPreloadLength, 1, 2, pFile) != 2 || fread(&iArchiveIndex, 1, 2, pFile) != 2 ||
+						fread(&iEntryOffset, 1, 4, pFile) != 4 || fread(&iEntryLength, 1, 4, pFile) != 4 || fread(&iTerminator, 1, 2, pFile) != 2)
+						break;
+					if (iPreloadLength)
+						fseek(pFile, iPreloadLength, SEEK_CUR);
+
+					if (!V_stricmp(strExt.c_str(), "vpk") && !V_stricmp(strDir.c_str(), "maps"))
+					{
+						// The addon VPK can hold several maps (main map + skybox/prefab worlds).
+						// The engine loads the alphabetically first map entry; match that instead
+						// of blindly taking whatever entry the directory tree lists first.
+						if (!bFound || V_stricmp(strFileName.c_str(), strOutName.c_str()) < 0)
+						{
+							strOutName = strFileName;
+							bFound = true;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	fclose(pFile);
+	return bFound;
+}
+
 void CMapVoteSystem::ApplyCollectionMapList(std::vector<std::pair<std::string, uint64>>& vecMaps, bool bReloadMap)
 {
-	CollLog("apply: %u collection maps, reload=%d", (unsigned)vecMaps.size(), bReloadMap ? 1 : 0);
 	m_vecMapList.clear();
 
 	for (auto& [strName, iWorkshopId] : vecMaps)
@@ -1204,6 +1546,16 @@ void CMapVoteSystem::ApplyCollectionMapList(std::vector<std::pair<std::string, u
 				for (auto& [key, group] : jsonEntry["groups"].items())
 					vecGroups.push_back(group);
 		}
+
+		std::string strResolvedName;
+		if (!ResolveWorkshopMapName(iWorkshopId, strResolvedName))
+		{
+			// Never fall back to the workshop title (it can be a decorated Chinese display name):
+			// only maps whose real engine map name can be resolved from the addon VPK go into the pool.
+			Message("[MapVotes] Skipping workshop item %llu (%s): map name could not be resolved from its VPK\n", iWorkshopId, strName.c_str());
+			continue;
+		}
+		strName = strResolvedName;
 
 		m_vecMapList.push_back(std::make_shared<CMap>(strName, iWorkshopId, false, strDisplayName, bIsEnabled, iMinPlayers, iMaxPlayers,
 													  fCooldown, vecGroups));

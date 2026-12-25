@@ -21,6 +21,7 @@
 #include "commands.h"
 #include "ctimer.h"
 #include "entity/cgamerules.h"
+#include "map_votes.h"
 #include "playermanager.h"
 #include "tier0/convar.h"
 
@@ -235,7 +236,9 @@ CON_COMMAND_CHAT(rtv, "- Vote to end the current map sooner")
 	pPlayer->SetRTVVote(true);
 	pPlayer->SetRTVVoteTime(GetGlobals()->curtime);
 
-	if (!g_pVoteManager->CheckRTVStatus())
+	bool bRtvSucceeded = g_pVoteManager->CheckRTVStatus();
+
+	if (!bRtvSucceeded)
 		ClientPrintAll(HUD_PRINTTALK, CHAT_PREFIX "%s wants to rock the vote (%i voted, %i needed).", player->GetPlayerName(), g_pVoteManager->GetCurrentRTVCount(), g_pVoteManager->GetNeededRTVCount());
 }
 
@@ -708,6 +711,33 @@ bool CVoteManager::CheckRTVStatus()
 		if (g_pPanoramaVoteHandler->IsVoteInProgress())
 			g_pPanoramaVoteHandler->EndVote(YesNoVoteEndReason::VoteEnd_Cancelled);
 
+		for (int i = 0; i < GetGlobals()->maxClients; i++)
+		{
+			ZEPlayer* pPlayer = g_playerManager->GetPlayer(i);
+			if (pPlayer)
+				pPlayer->SetRTVVote(false);
+		}
+
+		if (g_cvarVoteHudEnable.Get())
+		{
+			ClientPrintAll(HUD_PRINTTALK, CHAT_PREFIX "RTV succeeded! Starting the next map vote...");
+
+			if (g_pMapVoteSystem && !g_pMapVoteSystem->IsVoteOngoing())
+			{
+				// Building the vote prints the whole map pool to the console, which can take
+				// hundreds of milliseconds with a large pool. Doing that inside network message
+				// processing blows the netchan CPU budget and kicks connected clients with
+				// NETWORK_DISCONNECT_OVERFLOW, so start the vote on the next game frame instead.
+				CTimer::Create(0.01f, TIMERFLAG_MAP, []() {
+					if (g_pMapVoteSystem && !g_pMapVoteSystem->IsVoteOngoing())
+						g_pMapVoteSystem->StartVote();
+					return -1.0f;
+				});
+			}
+
+			return true;
+		}
+
 		static ConVarRefAbstract mp_timelimit("mp_timelimit");
 		mp_timelimit.SetFloat(0.01);
 
@@ -724,13 +754,6 @@ bool CVoteManager::CheckRTVStatus()
 		else
 		{
 			ClientPrintAll(HUD_PRINTTALK, CHAT_PREFIX "RTV succeeded! This is the last round of the map!");
-		}
-
-		for (int i = 0; i < GetGlobals()->maxClients; i++)
-		{
-			ZEPlayer* pPlayer = g_playerManager->GetPlayer(i);
-			if (pPlayer)
-				pPlayer->SetRTVVote(false);
 		}
 
 		return true;

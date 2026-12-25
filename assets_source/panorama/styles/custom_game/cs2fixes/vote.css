@@ -1,0 +1,113 @@
+.hidden {
+	visibility: collapse;
+}
+
+.Root {
+	width: 100%;
+	height: 100%;
+	z-index: 200;
+}
+
+.vote-panel {
+	horizontal-align: center;
+	vertical-align: top;
+	margin-top: 60px;
+	width: 800px;
+	flow-children: down;
+	padding: 16px 20px 16px 20px;
+	border-radius: 8px;
+	background-color: #1E243380;
+	box-shadow: 0px 0px 16px 0 #00000080;
+	world-blur: gaussian(2.26, 2.26, 1);
+}
+
+.vote-header {
+	width: 100%;
+	flow-children: right;
+	margin-bottom: 12px;
+}
+
+.vote-title {
+	font-size: 28px;
+	font-weight: bold;
+	color: #FFFFFFFF;
+	margin-right: 18px;
+}
+
+.vote-status {
+	font-size: 22px;
+	color: #E0E6F0FF;
+	margin-right: 14px;
+	vertical-align: bottom;
+}
+
+.vote-columns {
+	width: 100%;
+	height: 30px;
+	flow-children: right;
+	padding: 0px 10px 0px 10px;
+	border-bottom: 1px solid #FFFFFF40;
+}
+
+.vote-columns Label {
+	font-size: 18px;
+	color: #B8C2D6FF;
+}
+
+.vote-row {
+	width: 100%;
+	height: 46px;
+	flow-children: right;
+	padding: 0px 10px 0px 10px;
+	background-color: #FFFFFF10;
+	border-bottom: 1px solid #FFFFFF1A;
+}
+
+.vote-row:hover {
+	background-color: #FFFFFF30;
+}
+
+.vote-row:active {
+	background-color: #FFFFFF50;
+}
+
+.vote-row .vote-col-index {
+	color: #D0D8E8FF;
+}
+
+.vote-row.voted {
+	background-color: #B98A2E66;
+	border: 1px solid #EBC15AFF;
+}
+
+.vote-row Label {
+	font-size: 22px;
+	color: #FFFFFFFF;
+	vertical-align: middle;
+	text-overflow: ellipsis;
+}
+
+.vote-col-index {
+	width: 60px;
+	text-align: left;
+}
+
+.vote-col-name {
+	width: 300px;
+	text-align: left;
+}
+
+.vote-col-cn {
+	width: 130px;
+	text-align: left;
+}
+
+.vote-col-tag {
+	width: 100px;
+	text-align: left;
+}
+
+.vote-col-count {
+	width: 130px;
+	text-align: right;
+}

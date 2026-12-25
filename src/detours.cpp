@@ -751,11 +751,19 @@ KHook::Return<void> Detour_CBaseModelEntity_SetModel(CBaseModelEntity* pModel, c
 
 KHook::Return<void> Detour_CCSGameRules_GoToIntermission(CCSGameRules* pThis, bool bAbortedMatch)
 {
-	if (!g_pMapVoteSystem->IsIntermissionAllowed(false) && g_cvarVoteManagerEnable.Get())
-		return {KHook::Action::Supersede};
-
 	if (g_cvarVoteManagerEnable.Get())
+	{
+		if (g_cvarVoteHudEnable.Get())
+		{
+			g_pMapVoteSystem->OnMatchEndIntermission();
+			return {KHook::Action::Supersede};
+		}
+
+		if (!g_pMapVoteSystem->IsIntermissionAllowed(false))
+			return {KHook::Action::Supersede};
+
 		g_pVoteManager->OnIntermission();
+	}
 
 	return {KHook::Action::Ignore};
 }

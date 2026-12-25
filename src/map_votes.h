@@ -32,8 +32,13 @@
 #include <vector>
 
 class CMap;
+class CCSCustomHudLayout;
+class CTimer;
 using ordered_json = nlohmann::ordered_json;
 using QueryCallback_t = std::function<void(std::shared_ptr<CMap>, CCSPlayerController*)>;
+
+extern CConVar<bool> g_cvarVoteHudEnable;
+extern CConVar<float> g_cvarVoteHudDuration;
 
 class CCooldown
 {
@@ -198,6 +203,8 @@ public:
 	const char* GetMapName(int iMapIndex) { return m_vecMapList[iMapIndex]->GetName(); };
 	void ClearPlayerInfo(int iSlot);
 	bool IsVoteOngoing() { return m_bIsVoteOngoing; }
+	bool IsHudVoteOngoing() { return m_bHudVote && m_bIsVoteOngoing; }
+	void OnMatchEndIntermission();
 	bool IsIntermissionAllowed(bool bCheckOnly = true);
 	bool IsMapListLoaded() { return m_bMapListLoaded; }
 	void CreateWorkshopMapGroup(CUtlStringList& mapList);
@@ -230,6 +237,11 @@ private:
 	bool UpdateWinningMap();
 	std::vector<int> GetNominatedMapsForVote();
 	bool WriteMapCooldownsToFile();
+	void CreateHudVote();
+	void DestroyHudVote();
+	void UpdateHudVote();
+	float HudVoteTick();
+	int GetVoteOptionCount();
 
 	STEAM_GAMESERVER_CALLBACK_MANUAL(CMapVoteSystem, OnMapDownloaded, DownloadItemResult_t, m_CallbackDownloadItemResult);
 	std::deque<PublishedFileId_t> m_DownloadQueue;
@@ -255,6 +267,14 @@ private:
 	uint64 m_iWorkshopCollectionId = 0;
 	bool m_bCollectionMapListPending = false;
 	bool m_bCollectionReloadMap = false;
+	CHandle<CCSCustomHudLayout> m_hHudLayout;
+	bool m_bHudVote = false;
+	bool m_bHudExtendOption = false;
+	bool m_bMapChangeScheduled = false;
+	bool m_bHudVoteStartedByIntermission = false;
+	bool m_bInHudVoteTick = false;
+	int m_iHudVoteTimeLeft = 0;
+	std::weak_ptr<CTimer> m_pHudVoteTimer;
 };
 
 extern CMapVoteSystem* g_pMapVoteSystem;
