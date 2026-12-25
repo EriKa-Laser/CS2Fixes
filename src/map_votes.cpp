@@ -551,8 +551,8 @@ void CMapVoteSystem::UpdateHudVote()
 				int iMapIndex = g_pGameRules->m_nEndMatchMapGroupVoteOptions[r];
 				auto pMap = GetMapByIndex(iMapIndex);
 				sName = pMap ? pMap->GetName() : "?";
-				sCn = kHudTextUnset;
-				sTag = kHudTextUnset;
+				sCn = (pMap && pMap->GetCnName()[0]) ? pMap->GetCnName() : kHudTextUnset;
+				sTag = (pMap && pMap->GetTag()[0]) ? pMap->GetTag() : kHudTextUnset;
 			}
 
 			pHud->SetDialogVariableString("VoteRowName" + std::to_string(r), "VoteRowName", sName, pController);
@@ -1528,24 +1528,41 @@ void CMapVoteSystem::ApplyCollectionMapList(std::vector<std::pair<std::string, u
 	{
 		bool bIsEnabled = true;
 		std::string strDisplayName;
+		std::string strCnName;
 		int iMinPlayers = 0;
 		int iMaxPlayers = 64;
 		float fCooldown = 0.0f;
 		std::vector<std::string> vecGroups;
+		std::string strTag;
 
-		if (g_jsonMapOverrides.contains(strName) && g_jsonMapOverrides[strName].is_object())
-		{
-			auto& jsonEntry = g_jsonMapOverrides[strName];
-			bIsEnabled = jsonEntry.value("enabled", true);
-			strDisplayName = jsonEntry.value("display_name", "");
-			iMinPlayers = jsonEntry.value("min_players", 0);
-			iMaxPlayers = jsonEntry.value("max_players", 64);
-			fCooldown = jsonEntry.value("cooldown", 0.0f);
+		// The "Maps" section can key an override either by the workshop title the
+		// collection query reports or by the engine map name resolved from the VPK.
+		auto applyOverride = [&](const ordered_json& jsonEntry) {
+			if (jsonEntry.contains("enabled"))
+				bIsEnabled = jsonEntry.value("enabled", true);
+			if (jsonEntry.contains("display_name"))
+				strDisplayName = jsonEntry.value("display_name", "");
+			if (jsonEntry.contains("cn_name"))
+				strCnName = jsonEntry.value("cn_name", "");
+			if (jsonEntry.contains("min_players"))
+				iMinPlayers = jsonEntry.value("min_players", 0);
+			if (jsonEntry.contains("max_players"))
+				iMaxPlayers = jsonEntry.value("max_players", 64);
+			if (jsonEntry.contains("cooldown"))
+				fCooldown = jsonEntry.value("cooldown", 0.0f);
+			if (jsonEntry.contains("tag"))
+				strTag = jsonEntry.value("tag", "");
 
 			if (jsonEntry.contains("groups") && jsonEntry["groups"].size() > 0)
+			{
+				vecGroups.clear();
 				for (auto& [key, group] : jsonEntry["groups"].items())
 					vecGroups.push_back(group);
-		}
+			}
+		};
+
+		if (g_jsonMapOverrides.contains(strName) && g_jsonMapOverrides[strName].is_object())
+			applyOverride(g_jsonMapOverrides[strName]);
 
 		std::string strResolvedName;
 		if (!ResolveWorkshopMapName(iWorkshopId, strResolvedName))
@@ -1557,8 +1574,11 @@ void CMapVoteSystem::ApplyCollectionMapList(std::vector<std::pair<std::string, u
 		}
 		strName = strResolvedName;
 
+		if (g_jsonMapOverrides.contains(strName) && g_jsonMapOverrides[strName].is_object())
+			applyOverride(g_jsonMapOverrides[strName]);
+
 		m_vecMapList.push_back(std::make_shared<CMap>(strName, iWorkshopId, false, strDisplayName, bIsEnabled, iMinPlayers, iMaxPlayers,
-													  fCooldown, vecGroups));
+													  fCooldown, vecGroups, strTag, strCnName));
 	}
 
 	m_bCollectionMapListPending = false;
@@ -1643,6 +1663,8 @@ bool CMapVoteSystem::LoadMapList()
 				int iMaxPlayers = jsonEntry.value("max_players", 64);
 				float fCooldown = jsonEntry.value("cooldown", 0.0f);
 				std::vector<std::string> vecGroups;
+				std::string strTag = jsonEntry.value("tag", "");
+				std::string strCnName = jsonEntry.value("cn_name", "");
 
 				if (jsonEntry.contains("groups") && jsonEntry["groups"].size() > 0)
 					for (auto& [key, group] : jsonEntry["groups"].items())
@@ -1652,7 +1674,7 @@ bool CMapVoteSystem::LoadMapList()
 					QueueMapDownload(iWorkshopId);
 
 				// We just append the maps to the map list
-				m_vecMapList.push_back(std::make_shared<CMap>(strEntry, iWorkshopId, false, strDisplayName, bIsEnabled, iMinPlayers, iMaxPlayers, fCooldown, vecGroups));
+				m_vecMapList.push_back(std::make_shared<CMap>(strEntry, iWorkshopId, false, strDisplayName, bIsEnabled, iMinPlayers, iMaxPlayers, fCooldown, vecGroups, strTag, strCnName));
 			}
 		}
 	}

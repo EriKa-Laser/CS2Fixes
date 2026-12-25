@@ -68,7 +68,7 @@ private:
 class CMap : public std::enable_shared_from_this<CMap>
 {
 public:
-	CMap(std::string strName, uint64 iWorkshopId, bool bMissingIdentifier = false, std::string strDisplayName = "", bool bIsEnabled = false, int iMinPlayers = 0, int iMaxPlayers = 64, float fCustomCooldown = 0.0f, std::optional<std::vector<std::string>> vecGroups = std::nullopt)
+	CMap(std::string strName, uint64 iWorkshopId, bool bMissingIdentifier = false, std::string strDisplayName = "", bool bIsEnabled = false, int iMinPlayers = 0, int iMaxPlayers = 64, float fCustomCooldown = 0.0f, std::optional<std::vector<std::string>> vecGroups = std::nullopt, std::string strTag = "", std::string strCnName = "")
 	{
 		m_strName = strName;
 		m_iWorkshopId = iWorkshopId;
@@ -78,6 +78,8 @@ public:
 		m_fCustomCooldown = fCustomCooldown;
 		m_iMinPlayers = iMinPlayers;
 		m_iMaxPlayers = iMaxPlayers;
+		m_strTag = strTag;
+		m_strCnName = strCnName;
 
 		if (vecGroups.has_value())
 			m_vecGroups = vecGroups.value();
@@ -92,6 +94,8 @@ public:
 	int GetMinPlayers() { return m_iMinPlayers; };
 	int GetMaxPlayers() { return m_iMaxPlayers; };
 	std::vector<std::string> GetGroups() { return m_vecGroups; };
+	const char* GetTag() { return m_strTag.c_str(); };
+	const char* GetCnName() { return m_strCnName.c_str(); };
 	bool HasGroup(std::string strGroup) { return std::find(m_vecGroups.begin(), m_vecGroups.end(), strGroup) != m_vecGroups.end(); };
 
 	bool IsAvailable();
@@ -107,6 +111,8 @@ public:
 private:
 	std::string m_strName;
 	std::string m_strDisplayName;
+	std::string m_strTag;
+	std::string m_strCnName;
 	uint64 m_iWorkshopId;
 	bool m_bMissingIdentifier;
 	bool m_bIsEnabled;
