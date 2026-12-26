@@ -205,6 +205,8 @@ public:
 		m_flLastVoiceTime = -15.0f;
 		m_flBeaconEnabledTime = -2.0f;
 		m_bOriginalClanTagSaved = false;
+		m_iOwnGunSoundVolume = 100;
+		m_iTeamGunSoundVolume = 100;
 	}
 
 	~ZEPlayer()
@@ -241,6 +243,8 @@ public:
 	void SetTotalHits(int hits) { m_iTotalHits = hits; }
 	void SetTotalHeadshots(int headshots) { m_iTotalHeadshots = headshots; }
 	void SetTotalKills(int kills) { m_iTotalKills = kills; }
+	void SetOwnGunSoundVolume(int volume) { m_iOwnGunSoundVolume = volume < 0 ? 0 : volume > 100 ? 100 : volume; }
+	void SetTeamGunSoundVolume(int volume) { m_iTeamGunSoundVolume = volume < 0 ? 0 : volume > 100 ? 100 : volume; }
 	void SetRTVVote(bool bRTVVote) { m_bVotedRTV = bRTVVote; }
 	void SetRTVVoteTime(float flCurtime) { m_flRTVVoteTime = flCurtime; }
 	void SetExtendVote(bool bExtendVote) { m_bVotedExtend = bExtendVote; }
@@ -295,6 +299,8 @@ public:
 	int GetTotalHits() { return m_iTotalHits; }
 	int GetTotalHeadshots() { return m_iTotalHeadshots; }
 	int GetTotalKills() { return m_iTotalKills; }
+	int GetOwnGunSoundVolume() { return m_iOwnGunSoundVolume; }
+	int GetTeamGunSoundVolume() { return m_iTeamGunSoundVolume; }
 	bool GetRTVVote() { return m_bVotedRTV; }
 	float GetRTVVoteTime() { return m_flRTVVoteTime; }
 	bool GetExtendVote() { return m_bVotedExtend; }
@@ -369,6 +375,8 @@ private:
 	int m_iTotalHits;
 	int m_iTotalHeadshots;
 	int m_iTotalKills;
+	int m_iOwnGunSoundVolume;
+	int m_iTeamGunSoundVolume;
 	bool m_bVotedRTV;
 	float m_flRTVVoteTime;
 	bool m_bVotedExtend;

@@ -30,6 +30,8 @@ extern CConVar<bool> g_cvarEnableCommands;
 extern CConVar<bool> g_cvarEnableAdminCommands;
 extern std::map<uint32, std::shared_ptr<CChatCommand>>& CommandList();
 extern CConVar<bool> g_cvarEnableStopSound;
+extern CConVar<bool> g_cvarEnableGunSound;
+extern CConVar<bool> g_cvarGunSoundDebug;
 extern CConVar<bool> g_cvarEnableNoShake;
 extern CConVar<float> g_cvarMaxShakeAmp;
 extern CConVar<bool> g_cvarEnableHide;

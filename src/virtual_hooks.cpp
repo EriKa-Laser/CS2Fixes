@@ -19,6 +19,7 @@
 
 #include "virtual_hooks.h"
 #include "adminsystem.h"
+#include "addresses.h"
 #include "cfgparser.h"
 #include "commands.h"
 #include "common.h"
@@ -53,12 +54,14 @@
 #include "networkstringtabledefs.h"
 #include "panoramavote.h"
 #include "playermanager.h"
+#include "recipientfilters.h"
 #include "tier0/icvar.h"
 #include "tier0/splitstring.h"
 #include "tier0/vprof.h"
 #include "usermessages.pb.h"
 #include "votemanager.h"
 #include "zombiereborn.h"
+#include "utils/weapon.h"
 
 #include "tier0/memdbgon.h"
 
@@ -488,20 +491,425 @@ void SayChatMessageWithTimer(CUserMessageSayText* pMsg)
 CConVar<bool> g_cvarEnableTriggerTimer("cs2f_trigger_timer_enable", FCVAR_NONE, "Whether to process countdown messages said by Console (e.g. Hold for 10 seconds) and append the round time where the countdown resolves", false);
 CConVar<bool> g_cvarBlockParticleMsgs("cs2f_block_particle_msgs", FCVAR_NONE, "Whether to block CUserMsg_ParticleManager messages to fix lag/crashes, experimental", false);
 
+// The engine looks the volume parameter up by a cached hash that never matches the one CBaseEntity::EmitSound
+// sends (0x2D8464AF), so the volume argument is silently ignored. Remap it to the value this function expects.
+static constexpr uint32 SOUND_EVENT_PARAM_VOLUME_BROKEN = 0x2D8464AF;
+static constexpr uint32 SOUND_EVENT_PARAM_VOLUME_FIXED = 0xBD6054E9;
+
+// Gunfire sound events from soundevents/game_sounds_weapons.vsndevts that !qs scales per player.
+static const char* s_pszGunSoundNames[] =
+{
+	"Weapon_AK47.Single",
+	"Weapon_AK47.SingleDistant",
+	"Weapon_AUG.Single",
+	"Weapon_AUG.SingleDistant",
+	"Weapon_AWP.Single",
+	"Weapon_AWP.SingleDistant",
+	"Weapon_CZ75A.Single",
+	"Weapon_CZ75A.SingleDistant",
+	"Weapon_DEagle.Single",
+	"Weapon_DEagle.SingleDistant",
+	"Weapon_ELITE.Single",
+	"Weapon_ELITE.SingleDistant",
+	"Weapon_FAMAS.Single",
+	"Weapon_FAMAS.SingleDistant",
+	"Weapon_FiveSeven.Single",
+	"Weapon_FiveSeven.SingleDistant",
+	"Weapon_G3SG1.Single",
+	"Weapon_G3SG1.SingleDistant",
+	"Weapon_GalilAR.Single",
+	"Weapon_GalilAR.SingleDistant",
+	"Weapon_Glock.Single",
+	"Weapon_Glock.SingleDistant",
+	"Weapon_M249.Single",
+	"Weapon_M249.SingleDistant",
+	"Weapon_M4A1.Silenced",
+	"Weapon_M4A1.Single",
+	"Weapon_M4A1.SingleDistant",
+	"Weapon_M4A4.Single",
+	"Weapon_M4A4.SingleDistant",
+	"Weapon_MAC10.Single",
+	"Weapon_MAC10.SingleDistant",
+	"Weapon_MP5.Single",
+	"Weapon_MP7.Single",
+	"Weapon_MP7.SingleDistant",
+	"Weapon_MP9.Single",
+	"Weapon_MP9.SingleDistant",
+	"Weapon_Mag7.Single",
+	"Weapon_Mag7.SingleDistant",
+	"Weapon_Negev.Single",
+	"Weapon_Negev.SingleDistant",
+	"Weapon_Negev.SingleFocused",
+	"Weapon_Nova.Single",
+	"Weapon_Nova.SingleDistant",
+	"Weapon_P250.Single",
+	"Weapon_P250.SingleDistant",
+	"Weapon_P90.Single",
+	"Weapon_P90.SingleDistant",
+	"Weapon_PartyHorn.Single",
+	"Weapon_Revolver.Single",
+	"Weapon_Revolver.SingleDistant",
+	"Weapon_SCAR20.Single",
+	"Weapon_SCAR20.SingleDistant",
+	"Weapon_SSG08.Single",
+	"Weapon_SSG08.SingleDistant",
+	"Weapon_Sawedoff.Single",
+	"Weapon_Sawedoff.SingleDistant",
+	"Weapon_Taser.Single",
+	"Weapon_UMP45.Single",
+	"Weapon_UMP45.SingleDistant",
+	"Weapon_USP.SilencedShot",
+	"Weapon_USP.Single",
+	"Weapon_XM1014.Single",
+	"Weapon_XM1014.SingleDistant",
+	"Weapon_bizon.Single",
+	"Weapon_bizon.SingleDistant",
+	"Weapon_hkp2000.Single",
+	"Weapon_hkp2000.SingleDistant",
+	"Weapon_sg556.Single",
+	"Weapon_sg556.SingleDistant",
+	"Weapon_tec9.Single",
+	"Weapon_tec9.SingleDistant",
+};
+
+static constexpr int GUN_SOUND_COUNT = sizeof(s_pszGunSoundNames) / sizeof(s_pszGunSoundNames[0]);
+static uint32 s_iGunSoundHashes[GUN_SOUND_COUNT] = { 0 };
+static bool s_bGunSoundHashesInitialized = false;
+static thread_local bool s_bReemittingGunSound = false;
+
+static void HandleGunSoundEvent(const uint64* pClients, const CMsgSosStartSoundEvent* pMsg)
+{
+	if (g_cvarGunSoundDebug.Get())
+		Message("GunSoundDbg: hash=0x%08x src=%d hasSrc=%d clients=0x%llx\n", pMsg->soundevent_hash(), (int)pMsg->source_entity_index(), (int)pMsg->has_source_entity_index(), pClients ? (unsigned long long)*pClients : 0ULL);
+
+	if (s_bReemittingGunSound || !pClients || !pMsg->has_source_entity_index())
+		return;
+
+	if (!s_bGunSoundHashesInitialized)
+	{
+		for (int i = 0; i < GUN_SOUND_COUNT; i++)
+			s_iGunSoundHashes[i] = GetSoundEventHash(s_pszGunSoundNames[i]);
+
+		s_bGunSoundHashesInitialized = true;
+	}
+
+	int iSoundIndex = -1;
+
+	for (int i = 0; i < GUN_SOUND_COUNT; i++)
+	{
+		if (s_iGunSoundHashes[i] == pMsg->soundevent_hash())
+		{
+			iSoundIndex = i;
+			break;
+		}
+	}
+
+	if (iSoundIndex == -1)
+		return;
+
+	uint64 clientMask = *pClients;
+	uint64 volumeMask = 0;
+
+	for (int iSlot = 0; iSlot < MAX_PLAYERS; iSlot++)
+	{
+		if (!(clientMask & ((uint64)1 << iSlot)))
+			continue;
+
+		ZEPlayer* pPlayer = g_playerManager->GetPlayer(CPlayerSlot(iSlot));
+
+		if (!pPlayer || pPlayer->IsFakeClient() || pPlayer->GetTeamGunSoundVolume() >= 100)
+			continue;
+
+		volumeMask |= ((uint64)1 << iSlot);
+	}
+
+	if (!volumeMask)
+		return;
+
+	// Remove the low-volume viewers from the broadcast, then re-send the same sound to each of them at their own volume.
+	*(uint64*)pClients &= ~volumeMask;
+
+	s_bReemittingGunSound = true;
+
+	for (int iSlot = 0; iSlot < MAX_PLAYERS; iSlot++)
+	{
+		if (!(volumeMask & ((uint64)1 << iSlot)))
+			continue;
+
+		ZEPlayer* pPlayer = g_playerManager->GetPlayer(CPlayerSlot(iSlot));
+
+		if (!pPlayer)
+			continue;
+
+		int iVolume = pPlayer->GetTeamGunSoundVolume();
+
+		if (iVolume <= 0)
+			continue;
+
+		CSingleRecipientFilter filter{ CPlayerSlot(iSlot) };
+		EmitSound_t params;
+		params.m_pSoundName = s_pszGunSoundNames[iSoundIndex];
+		params.m_flVolume = iVolume / 100.0f;
+		params.m_nPitch = 100;
+		addresses::CBaseEntity_EmitSoundFilter(filter, CEntityIndex(pMsg->source_entity_index()), params);
+	}
+
+	s_bReemittingGunSound = false;
+
+	if (g_cvarGunSoundDebug.Get())
+		Message("GunSound: %s scaled for clients 0x%llx\n", s_pszGunSoundNames[iSoundIndex], (unsigned long long)volumeMask);
+}
+
+
+// Vanilla shoot sound event for each weapon class (the ".Single" one, plus the silenced variant for the
+// two silenced weapons).  The engine picks the gunfire sound from the FireBullets message's item definition
+// index, so when we take a low-volume listener off that broadcast we have to re-send the shot ourselves
+// through EmitSound with a scaled volume.
+struct GunSoundClass_t
+{
+	const char* pszClass;
+	const char* pszSingle;
+	const char* pszSilenced;
+	const char* pszAccurate = nullptr;
+};
+
+static const GunSoundClass_t s_GunSoundClasses[] =
+{
+	{ "weapon_ak47", "Weapon_AK47.Single", nullptr },
+	{ "weapon_aug", "Weapon_AUG.Single", nullptr },
+	{ "weapon_awp", "Weapon_AWP.Single", nullptr },
+	{ "weapon_cz75a", "Weapon_CZ75A.Single", nullptr },
+	{ "weapon_deagle", "Weapon_DEagle.Single", nullptr },
+	{ "weapon_elite", "Weapon_ELITE.Single", nullptr },
+	{ "weapon_famas", "Weapon_FAMAS.Single", nullptr },
+	{ "weapon_fiveseven", "Weapon_FiveSeven.Single", nullptr },
+	{ "weapon_g3sg1", "Weapon_G3SG1.Single", nullptr },
+	{ "weapon_galilar", "Weapon_GalilAR.Single", nullptr },
+	{ "weapon_glock", "Weapon_Glock.Single", nullptr },
+	{ "weapon_m249", "Weapon_M249.Single", nullptr },
+	{ "weapon_m4a1", "Weapon_M4A4.Single", nullptr },
+	{ "weapon_m4a1_silencer", "Weapon_M4A1.Single", "Weapon_M4A1.Silenced" },
+	{ "weapon_mac10", "Weapon_MAC10.Single", nullptr },
+	{ "weapon_mp5sd", "Weapon_MP5.Single", nullptr },
+	{ "weapon_mp7", "Weapon_MP7.Single", nullptr },
+	{ "weapon_mp9", "Weapon_MP9.Single", nullptr },
+	{ "weapon_mag7", "Weapon_Mag7.Single", nullptr },
+	{ "weapon_negev", "Weapon_Negev.Single", nullptr, "Weapon_Negev.SingleFocused" },
+	{ "weapon_nova", "Weapon_Nova.Single", nullptr },
+	{ "weapon_p250", "Weapon_P250.Single", nullptr },
+	{ "weapon_p90", "Weapon_P90.Single", nullptr },
+	{ "weapon_revolver", "Weapon_Revolver.Single", nullptr },
+	{ "weapon_scar20", "Weapon_SCAR20.Single", nullptr },
+	{ "weapon_sg556", "Weapon_sg556.Single", nullptr },
+	{ "weapon_ssg08", "Weapon_SSG08.Single", nullptr },
+	{ "weapon_sawedoff", "Weapon_Sawedoff.Single", nullptr },
+	{ "weapon_taser", "Weapon_Taser.Single", nullptr },
+	{ "weapon_ump45", "Weapon_UMP45.Single", nullptr },
+	{ "weapon_usp_silencer", "Weapon_USP.Single", "Weapon_USP.SilencedShot" },
+	{ "weapon_xm1014", "Weapon_XM1014.Single", nullptr },
+	{ "weapon_bizon", "Weapon_bizon.Single", nullptr },
+	{ "weapon_hkp2000", "Weapon_hkp2000.Single", nullptr },
+	{ "weapon_tec9", "Weapon_tec9.Single", nullptr },
+};
+
+// The addon's soundevents file mutes the original Weapon_*.Single*/Silenced* events and provides normal-volume
+// "dup.*" copies.  That is the only way to control the shooter's own gunshot sound: it is played by client
+// prediction and never reaches the server.  With the originals muted, the server re-sends the shot through the
+// dup.* event to every human listener (at that listener's !teamqs volume) and to the shooter (at their !qs
+// volume).  The shooter's sound is therefore server-emitted and arrives one round trip late; that tradeoff is
+// what makes the own-gun volume adjustable at all.
+static int GetGunSoundPlayerSlot(CEntityIndex iEntityIndex)
+{
+	CBaseEntity* pEntity = (CBaseEntity*)g_pEntitySystem->GetEntityInstance(iEntityIndex);
+
+	if (!pEntity)
+		return -1;
+
+	if (pEntity->IsPawn())
+	{
+		CCSPlayerPawn* pPawn = (CCSPlayerPawn*)pEntity;
+
+		if (pPawn->GetController())
+			return pPawn->GetController()->GetPlayerSlot();
+	}
+	else if (!V_strncasecmp(pEntity->GetClassname(), "weapon_", 7))
+	{
+		CCSPlayerPawn* pPawn = (CCSPlayerPawn*)pEntity->m_hOwnerEntity().Get();
+
+		if (pPawn && pPawn->IsPawn() && pPawn->GetController())
+			return pPawn->GetController()->GetPlayerSlot();
+	}
+
+	return -1;
+}
+
+static void EmitDupGunSound(int iSlot, CEntityIndex iSource, const char* pszSoundName, int iVolume)
+{
+	if (iVolume <= 0 || !pszSoundName)
+		return;
+
+	char szDupName[128];
+	V_snprintf(szDupName, sizeof(szDupName), "dup.%s", pszSoundName);
+
+	CSingleRecipientFilter filter{ CPlayerSlot(iSlot) };
+	EmitSound_t params;
+	params.m_pSoundName = szDupName;
+	params.m_flVolume = iVolume / 100.0f;
+	params.m_nPitch = 100;
+	addresses::CBaseEntity_EmitSoundFilter(filter, iSource, params);
+}
+
+static void HandleGunFireBullets(const uint64* pClients, CMsgTEFireBullets* pMsg)
+{
+	const WeaponInfo_t* pWeapon = FindWeaponInfoByItemDefIndex((int16_t)pMsg->item_def_index());
+
+	if (!pWeapon || !pWeapon->m_pClass)
+		return;
+
+	const GunSoundClass_t* pClass = nullptr;
+
+	for (const auto& entry : s_GunSoundClasses)
+	{
+		if (!V_stricmp(entry.pszClass, pWeapon->m_pClass))
+		{
+			pClass = &entry;
+			break;
+		}
+	}
+
+	if (!pClass)
+		return;
+
+	// sound_type is the weapon's WeaponSound_t index: 9 = SPECIAL1 (the silenced shot on M4A1-S/USP-S),
+	// 18 = SINGLE_ACCURATE (the Negev's "focused" shot).  Everything else uses the normal Single event.
+	const char* pszSoundName = pClass->pszSingle;
+
+	if (pMsg->sound_type() == 9 && pClass->pszSilenced)
+		pszSoundName = pClass->pszSilenced;
+	else if (pMsg->sound_type() == 18 && pClass->pszAccurate)
+		pszSoundName = pClass->pszAccurate;
+	CEntityIndex iShooterIndex = CEntityIndex(pMsg->player() & 0x3FFF);
+	int iShooterSlot = GetGunSoundPlayerSlot(iShooterIndex);
+	const bool bEnableVolume = g_cvarEnableGunSound.Get();
+
+	uint64 listenerMask = 0;
+	uint64 silenceMask = 0;
+
+	if (pClients)
+	{
+		uint64 clientMask = *pClients;
+
+		for (int iSlot = 0; iSlot < MAX_PLAYERS; iSlot++)
+		{
+			if (!(clientMask & ((uint64)1 << iSlot)))
+				continue;
+
+			ZEPlayer* pPlayer = g_playerManager->GetPlayer(CPlayerSlot(iSlot));
+
+			if (!pPlayer || pPlayer->IsFakeClient())
+				continue;
+
+			// The shooter's own sound is handled separately with their !qs volume.
+			if (iSlot == iShooterSlot)
+				continue;
+
+			if (g_cvarEnableStopSound.Get())
+			{
+				if (g_playerManager->IsPlayerUsingStopSound(iSlot))
+					continue;
+
+				if (g_playerManager->IsPlayerUsingSilenceSound(iSlot))
+					silenceMask |= ((uint64)1 << iSlot);
+			}
+
+			listenerMask |= ((uint64)1 << iSlot);
+		}
+
+		// Leave the original broadcast alone on purpose: clients still running the pre-dup addon hear
+		// the vanilla event, while clients with the updated addon have it muted and hear dup.* instead.
+	}
+
+	if (!listenerMask && iShooterSlot < 0)
+		return;
+
+	s_bReemittingGunSound = true;
+
+	for (int iSlot = 0; iSlot < MAX_PLAYERS; iSlot++)
+	{
+		if (!(listenerMask & ((uint64)1 << iSlot)))
+			continue;
+
+		ZEPlayer* pPlayer = g_playerManager->GetPlayer(CPlayerSlot(iSlot));
+
+		if (!pPlayer)
+			continue;
+
+		const char* pszEvent = (silenceMask & ((uint64)1 << iSlot)) ? "Weapon_USP.SilencedShot" : pszSoundName;
+		int iVolume = bEnableVolume ? pPlayer->GetTeamGunSoundVolume() : 100;
+		EmitDupGunSound(iSlot, iShooterIndex, pszEvent, iVolume);
+	}
+
+	if (iShooterSlot >= 0)
+	{
+		ZEPlayer* pShooter = g_playerManager->GetPlayer(CPlayerSlot(iShooterSlot));
+
+		if (pShooter && !pShooter->IsFakeClient())
+		{
+			int iVolume = bEnableVolume ? pShooter->GetOwnGunSoundVolume() : 100;
+			EmitDupGunSound(iShooterSlot, iShooterIndex, pszSoundName, iVolume);
+		}
+	}
+
+	s_bReemittingGunSound = false;
+
+	if (g_cvarGunSoundDebug.Get())
+	{
+		int iOwnVolume = -1;
+
+		if (iShooterSlot >= 0)
+		{
+			ZEPlayer* pShooterDbg = g_playerManager->GetPlayer(CPlayerSlot(iShooterSlot));
+
+			if (pShooterDbg)
+				iOwnVolume = bEnableVolume ? pShooterDbg->GetOwnGunSoundVolume() : 100;
+		}
+
+		Message("GunSound(shot): %s listeners=0x%llx silence=0x%llx shooterSlot=%d ownVolume=%d\n", pszSoundName, (unsigned long long)listenerMask,
+				(unsigned long long)silenceMask, iShooterSlot, iOwnVolume);
+	}
+}
+
+KHook::Return<bool> Hook_SoundOpGameSystem_SetSoundEventParam(void* pThis, void* pArg2, void* pArg3, uint32 nParamHash, void* pArg5, int16 nArg6, bool bArg7)
+{
+	if (nParamHash == SOUND_EVENT_PARAM_VOLUME_BROKEN)
+		return KHook::Recall<bool (*)(void*, void*, void*, uint32, void*, int16, bool)>(nullptr, {KHook::Action::Ignore},
+																				  pThis, pArg2, pArg3, SOUND_EVENT_PARAM_VOLUME_FIXED, pArg5, nArg6, bArg7);
+
+	return {KHook::Action::Ignore};
+}
+
+KHOOK_FUNCTION(CSoundOpGameSystem_SetSoundEventParam_2, Hook_SoundOpGameSystem_SetSoundEventParam, nullptr);
+
 KHook::Return<void> Hook_PostEventAbstract(IGameEventSystem* pThis, CSplitScreenSlot nSlot, bool bLocalOnly, int nClientCount, const uint64* clients,
 										   NetMessageInfo_t* pEvent, const CNetMessage* pData, unsigned long nSize, NetChannelBufType_t bufType)
 {
 	// Message( "Hook_PostEvent(%d, %d, %d, %lli)\n", nSlot, bLocalOnly, nClientCount, clients );
 
-	if (g_cvarEnableStopSound.Get() && pEvent->m_MessageId == GE_FireBulletsId)
+	if (pEvent->m_MessageId == GE_FireBulletsId)
 	{
-		if (g_playerManager->GetSilenceSoundMask())
+		auto msg = const_cast<CNetMessage*>(pData)->ToPB<CMsgTEFireBullets>();
+
+		if (g_cvarGunSoundDebug.Get())
+			Message("FireBulletsDbg: player=%u weapon=%u sound_type=%d item=%u mode=%u clients=0x%llx\n",
+					msg->player(), msg->weapon_id(), msg->sound_type(), msg->item_def_index(), msg->mode(), (unsigned long long)(clients ? *clients : 0ULL));
+
+		HandleGunFireBullets(clients, msg);
+
+		if (g_cvarEnableStopSound.Get() && g_playerManager->GetSilenceSoundMask())
 		{
 			// Post the silenced sound to those who use silencesound
 			// Creating a new event object requires us to include the protobuf c files which I didn't feel like doing yet
 			// So instead just edit the event in place and reset later
-			auto msg = const_cast<CNetMessage*>(pData)->ToPB<CMsgTEFireBullets>();
-
 			int32_t weapon_id = msg->weapon_id();
 			int32_t sound_type = msg->sound_type();
 			int32_t item_def_index = msg->item_def_index();
@@ -520,9 +928,12 @@ KHook::Return<void> Hook_PostEventAbstract(IGameEventSystem* pThis, CSplitScreen
 			msg->set_item_def_index(item_def_index);
 		}
 
-		// Filter out people using stop/silence sound from the original event
-		*(uint64*)clients &= ~g_playerManager->GetStopSoundMask();
-		*(uint64*)clients &= ~g_playerManager->GetSilenceSoundMask();
+		if (g_cvarEnableStopSound.Get())
+		{
+			// Filter out people using stop/silence sound from the original event
+			*(uint64*)clients &= ~g_playerManager->GetStopSoundMask();
+			*(uint64*)clients &= ~g_playerManager->GetSilenceSoundMask();
+		}
 	}
 	else if (pEvent->m_MessageId == GE_PlaceDecalEvent)
 	{

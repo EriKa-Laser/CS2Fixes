@@ -392,6 +392,77 @@ CON_COMMAND_CHAT(stopsound, "- Toggle weapon sounds")
 																																		  "enabled");
 }
 
+CConVar<bool> g_cvarEnableGunSound("cs2f_gunsound_enable", FCVAR_NONE, "Whether to enable per-player gun sound volume (!qs own, !teamqs others)", true);
+CConVar<bool> g_cvarGunSoundDebug("cs2f_gunsound_debug", FCVAR_NONE, "Log gunshot sound events handled by the !qs/!teamqs feature", false);
+
+CON_COMMAND_CHAT(qs, "[0-100] - Set your own gun sound volume")
+{
+	if (!g_cvarEnableGunSound.Get())
+		return;
+
+	if (!player)
+	{
+		ClientPrint(player, HUD_PRINTCONSOLE, CHAT_PREFIX "You cannot use this command from the server console.");
+		return;
+	}
+
+	ZEPlayer* pPlayer = g_playerManager->GetPlayer(player->GetPlayerSlot());
+
+	if (!pPlayer)
+		return;
+
+	if (args.ArgC() < 2)
+	{
+		ClientPrint(player, HUD_PRINTTALK, CHAT_PREFIX "Your gun sound volume: %d%% (use !qs 0-100)", pPlayer->GetOwnGunSoundVolume());
+		return;
+	}
+
+	int iVolume = atoi(args[1]);
+
+	if (iVolume < 0 || iVolume > 100)
+	{
+		ClientPrint(player, HUD_PRINTTALK, CHAT_PREFIX "Usage: !qs <0-100>");
+		return;
+	}
+
+	pPlayer->SetOwnGunSoundVolume(iVolume);
+	ClientPrint(player, HUD_PRINTTALK, CHAT_PREFIX "Your gun sound volume set to %d%%.", iVolume);
+}
+
+CON_COMMAND_CHAT(teamqs, "[0-100] - Set the gun sound volume of other players")
+{
+	if (!g_cvarEnableGunSound.Get())
+		return;
+
+	if (!player)
+	{
+		ClientPrint(player, HUD_PRINTCONSOLE, CHAT_PREFIX "You cannot use this command from the server console.");
+		return;
+	}
+
+	ZEPlayer* pPlayer = g_playerManager->GetPlayer(player->GetPlayerSlot());
+
+	if (!pPlayer)
+		return;
+
+	if (args.ArgC() < 2)
+	{
+		ClientPrint(player, HUD_PRINTTALK, CHAT_PREFIX "Other players' gun sound volume: %d%% (use !teamqs 0-100)", pPlayer->GetTeamGunSoundVolume());
+		return;
+	}
+
+	int iVolume = atoi(args[1]);
+
+	if (iVolume < 0 || iVolume > 100)
+	{
+		ClientPrint(player, HUD_PRINTTALK, CHAT_PREFIX "Usage: !teamqs <0-100>");
+		return;
+	}
+
+	pPlayer->SetTeamGunSoundVolume(iVolume);
+	ClientPrint(player, HUD_PRINTTALK, CHAT_PREFIX "Other players' gun sound volume set to %d%%.", iVolume);
+}
+
 CON_COMMAND_CHAT(toggledecals, "- Toggle world decals, if you're into having 10 fps in ZE")
 {
 	if (!player)
@@ -1239,4 +1310,3 @@ CON_COMMAND_CHAT_FLAGS(push, "<1|0> - trigger_push: 1 = CS:GO behaviour, 0 = CS2
 	            iWant ? "1 (CS:GO)" : "0 (CS2 native)");
 	Message("[CS2Fixes] %s set cs2f_use_old_push -> %d\n", player->GetPlayerName(), iWant);
 }
-
